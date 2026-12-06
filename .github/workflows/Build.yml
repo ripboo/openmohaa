@@ -84,6 +84,25 @@ jobs:
           "$CMAKE_BIN" --build "$WORK/openal-build"
           "$CMAKE_BIN" --install "$WORK/openal-build"
 
+      - name: Patch Android compatibility (pthread_cancel)
+        run: |
+          python3 - <<'EOF'
+          import pathlib, os
+          p = pathlib.Path(os.environ["MOH_ROOT"]) / "code/gamespy/common/linux/gsThreadLinux.c"
+          s = p.read_text()
+          target = "pthread_cancel(id.thread)"
+          if target in s and "__ANDROID__" not in s:
+              s = s.replace("#include <pthread.h>", "#include <pthread.h>\n#include <signal.h>", 1) if "#include <pthread.h>" in s else "#include <signal.h>\n" + s
+              s = s.replace(
+                  "if (pthread_cancel(id.thread) != PTHREAD_NO_ERROR)",
+                  "#if defined(__ANDROID__)\n        if (pthread_kill(id.thread, SIGTERM) != 0)\n#else\n        if (pthread_cancel(id.thread) != PTHREAD_NO_ERROR)\n#endif"
+              )
+              p.write_text(s)
+              print("Patched gsThreadLinux.c successfully")
+          else:
+              print("No patch needed or already patched")
+          EOF
+
       - name: Generate Android Gradle project
         run: |
           P="$WORK/proj"
