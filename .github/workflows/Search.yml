@@ -1,0 +1,3 @@
+      - name: Search candidate files
+        if: always()
+        run: find . -not -path '*/.*' -not -path './build*' -type f | grep -iE "main|launch|sdl|sys|cmakelists\.txt" | sort
