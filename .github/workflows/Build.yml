@@ -28,22 +28,17 @@ jobs:
       - name: Install build tools (flex, bison, ninja, imagemagick)
         run: |
           sudo apt-get update
-          sudo apt-get install -y flex bison ninja-build imagemagick unzip
+          sudo apt-get install -y flex bison ninja-build imagemagick
 
-      - name: Install Android SDK CMake 3.28.1
+      - name: Install CMake 3.29.6 into Android SDK
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_ROOT"
-          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
-          if [ -z "$SDKMANAGER" ]; then
-            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
-            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
-            unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools_tmp
-            mv /tmp/cmdtools_tmp/cmdline-tools/* "$SDK_ROOT/cmdline-tools/latest/"
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmake;3.28.1"
+          mkdir -p "$SDK_ROOT/cmake"
+          curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-linux-x86_64.tar.gz -o /tmp/cmake.tar.gz
+          tar -xzf /tmp/cmake.tar.gz -C /tmp
+          rm -rf "$SDK_ROOT/cmake/3.29.6"
+          mv /tmp/cmake-3.29.6-linux-x86_64 "$SDK_ROOT/cmake/3.29.6"
+          "$SDK_ROOT/cmake/3.29.6/bin/cmake" --version
 
       - name: Fetch SDL2 and OpenAL Soft
         run: |
@@ -113,7 +108,7 @@ jobs:
               externalNativeBuild {
                   cmake {
                       path 'src/main/cpp/CMakeLists.txt'
-                      version '3.28.1'
+                      version '3.29.6'
                   }
               }
               buildTypes {
