@@ -56,7 +56,6 @@ jobs:
           CMAKE_BIN="$SDK_ROOT/cmake/3.29.6/bin/cmake"
           LLVM_AR="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 
-          # إنشاء مكتبة rt وهمية لأن Android Bionic لا يملك librt
           "$LLVM_AR" rcs "$SYSROOT_DIR/arm64-v8a/lib/librt.a"
 
           "$CMAKE_BIN" -S "$DEPS_DIR/SDL2" -B "$WORK/sdl2-build" -G Ninja \
@@ -88,7 +87,6 @@ jobs:
           "$CMAKE_BIN" --build "$WORK/openal-build"
           "$CMAKE_BIN" --install "$WORK/openal-build"
 
-          # ضمان وجود libopenal.a مباشرة داخل SYSROOT_DIR/arm64-v8a/lib
           find "$SYSROOT_DIR/arm64-v8a" -name "libopenal.*" -exec cp -f {} "$SYSROOT_DIR/arm64-v8a/lib/" \; || true
           find "$WORK/openal-build" -name "libopenal.a" -exec cp -f {} "$SYSROOT_DIR/arm64-v8a/lib/" \; || true
 
@@ -262,6 +260,17 @@ jobs:
           #endif
           """)
 
+          weak_main_c = root / "build/android/android_main_weak.c"
+          weak_main_c.write_text(r"""#if defined(__ANDROID__)
+          __attribute__((weak))
+          int main(int argc, char **argv) {
+              (void)argc;
+              (void)argv;
+              return 0;
+          }
+          #endif
+          """)
+
           print(f"Total files auto-ported: {patched_files}")
           EOF
 
@@ -423,9 +432,13 @@ jobs:
 
           add_subdirectory(${MOH_ROOT} openmohaa-build)
 
-          if(TARGET openmohaa)
-            target_link_libraries(openmohaa PRIVATE "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
-          endif()
+          add_library(android_weak_main STATIC "${MOH_ROOT}/build/android/android_main_weak.c")
+
+          foreach(t IN ITEMS openmohaa mad_example openmohaa_launcher_base openmohaa_launcher_breakthrough openmohaa_launcher_spearhead)
+            if(TARGET ${t})
+              target_link_libraries(${t} PRIVATE android_weak_main "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+            endif()
+          endforeach()
           EOF
 
       - name: Build the APK
