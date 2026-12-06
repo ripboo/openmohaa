@@ -56,6 +56,10 @@ jobs:
                    "$P/app/src/main/java/com/openmohaa/android" \
                    "$P/app/src/main/java/org/libsdl/app"
 
+          # ربط مجلدي code و cmake ليطابقا المسارات المبنية على CMAKE_SOURCE_DIR
+          ln -sfn "$MOH_ROOT/code" "$P/app/src/main/cpp/code"
+          ln -sfn "$MOH_ROOT/cmake" "$P/app/src/main/cpp/cmake"
+
           cp "$DEPS_DIR"/SDL2/android-project/app/src/main/java/org/libsdl/app/*.java \
              "$P/app/src/main/java/org/libsdl/app/"
 
@@ -190,7 +194,6 @@ jobs:
           cmake_minimum_required(VERSION 3.25)
           project(openmohaa-android C CXX)
 
-          # إضافة مجلد cmake الخاص بـ OpenMoHAA حتى يجد ملفات identity و compilers/all وغيرها
           list(APPEND CMAKE_MODULE_PATH "${MOH_ROOT}/cmake")
 
           set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -206,7 +209,6 @@ jobs:
           set(ALSOFT_REQUIRE_OPENSL ON CACHE BOOL "" FORCE)
           add_subdirectory(${DEPS_DIR}/openal-soft openal-build)
 
-          # يربط شجرة CMake الأصلية للمشروع
           add_subdirectory(${MOH_ROOT} openmohaa-build)
           EOF
 
