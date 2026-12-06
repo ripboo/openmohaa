@@ -1,3 +1,16 @@
+name: Search project files
+
+on:
+  workflow_dispatch:
+
+jobs:
+  search:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Search candidate files
-        if: always()
         run: find . -not -path '*/.*' -not -path './build*' -type f | grep -iE "main|launch|sdl|sys|cmakelists\.txt" | sort
