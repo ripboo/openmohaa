@@ -84,23 +84,105 @@ jobs:
           "$CMAKE_BIN" --build "$WORK/openal-build"
           "$CMAKE_BIN" --install "$WORK/openal-build"
 
-      - name: Patch Android compatibility (pthread_cancel)
+      - name: Auto-port sources to Android
         run: |
           python3 - <<'EOF'
-          import pathlib, os
-          p = pathlib.Path(os.environ["MOH_ROOT"]) / "code/gamespy/common/linux/gsThreadLinux.c"
-          s = p.read_text()
-          target = "pthread_cancel(id.thread)"
-          if target in s and "__ANDROID__" not in s:
-              s = s.replace("#include <pthread.h>", "#include <pthread.h>\n#include <signal.h>", 1) if "#include <pthread.h>" in s else "#include <signal.h>\n" + s
-              s = s.replace(
-                  "if (pthread_cancel(id.thread) != PTHREAD_NO_ERROR)",
-                  "#if defined(__ANDROID__)\n        if (pthread_kill(id.thread, SIGTERM) != 0)\n#else\n        if (pthread_cancel(id.thread) != PTHREAD_NO_ERROR)\n#endif"
-              )
-              p.write_text(s)
-              print("Patched gsThreadLinux.c successfully")
-          else:
-              print("No patch needed or already patched")
+          import os, pathlib, re
+
+          root = pathlib.Path(os.environ["MOH_ROOT"])
+          exts = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh"}
+          skip_dirs = {".git", "build", ".cxx", "third_party", "thirdparty", "external"}
+
+          patched_files = 0
+
+          for path in root.rglob("*"):
+              if not path.is_file() or path.suffix.lower() not in exts:
+                  continue
+              if any(part in skip_dirs for part in path.parts):
+                  continue
+
+              try:
+                  text = path.read_text(errors="ignore")
+              except Exception:
+                  continue
+
+              orig = text
+
+              # 1. معالجة pthread_cancel غير المدعومة في Android Bionic
+              if "pthread_cancel" in text and "__ANDROID__" not in text:
+                  if "#include <signal.h>" not in text:
+                      if "#include <pthread.h>" in text:
+                          text = text.replace("#include <pthread.h>", "#include <pthread.h>\n#include <signal.h>", 1)
+                      else:
+                          text = "#include <signal.h>\n" + text
+
+                  text = re.sub(
+                      r"pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)",
+                      r"pthread_kill(\1, SIGTERM)",
+                      text,
+                  )
+
+              # 2. حماية execinfo.h / backtrace غير المتوفرة افتراضياً في Android NDK
+              if "execinfo.h" in text and "__ANDROID__" not in text:
+                  text = re.sub(
+                      r"#\s*include\s*<execinfo\.h>",
+                      "#if !defined(__ANDROID__)\n#include <execinfo.h>\n#endif",
+                      text,
+                  )
+                  text = re.sub(
+                      r"\b(backtrace|backtrace_symbols|backtrace_symbols_fd)\s*\(",
+                      r"/* android-stub */ \1(",
+                      text,
+                  )
+
+              if text != orig:
+                  path.write_text(text)
+                  patched_files += 1
+                  print(f"Auto-ported: {path.relative_to(root)}")
+
+          # إنشاء ترويسة توافقية عامة تُضمَّن تلقائياً عبر CMake
+          compat_hdr = root / "build/android/android_auto_compat.h"
+          compat_hdr.parent.mkdir(parents=True, exist_ok=True)
+          compat_hdr.write_text(r"""#pragma once
+          #if defined(__ANDROID__)
+          #include <signal.h>
+          #include <pthread.h>
+          #include <sys/types.h>
+          #include <unistd.h>
+
+          #ifndef PTHREAD_CANCEL_ENABLE
+          #define PTHREAD_CANCEL_ENABLE 0
+          #endif
+          #ifndef PTHREAD_CANCEL_DISABLE
+          #define PTHREAD_CANCEL_DISABLE 1
+          #endif
+          #ifndef PTHREAD_CANCEL_DEFERRED
+          #define PTHREAD_CANCEL_DEFERRED 0
+          #endif
+          #ifndef PTHREAD_CANCEL_ASYNCHRONOUS
+          #define PTHREAD_CANCEL_ASYNCHRONOUS 1
+          #endif
+          #ifndef PTHREAD_CANCELED
+          #define PTHREAD_CANCELED ((void *)-1)
+          #endif
+
+          static inline int pthread_setcancelstate(int state, int *oldstate) {
+              (void)state;
+              if (oldstate) *oldstate = PTHREAD_CANCEL_ENABLE;
+              return 0;
+          }
+
+          static inline int pthread_setcanceltype(int type, int *oldtype) {
+              (void)type;
+              if (oldtype) *oldtype = PTHREAD_CANCEL_DEFERRED;
+              return 0;
+          }
+
+          static inline void pthread_testcancel(void) {}
+          #endif
+          """)
+
+          print(f"Total files auto-ported: {patched_files}")
           EOF
 
       - name: Generate Android Gradle project
@@ -156,6 +238,8 @@ jobs:
                                     "-DSYSROOT_DIR=${System.getenv('SYSROOT_DIR')}",
                                     "-DCMAKE_PREFIX_PATH=${System.getenv('SYSROOT_DIR')}/arm64-v8a",
                                     "-DSDL2_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/cmake/SDL2",
+                                    "-DCMAKE_C_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_auto_compat.h",
+                                    "-DCMAKE_CXX_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_auto_compat.h",
                                     "-DBUILD_SERVER=OFF",
                                     "-DBUILD_GAME_QVMS=OFF",
                                     "-DUSE_INTERNAL_LIBS=ON",
