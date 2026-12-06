@@ -43,7 +43,7 @@ jobs:
 
       - name: Fetch and prebuild SDL2 and OpenAL Soft for Android
         run: |
-          mkdir -p "$DEPS_DIR" "$SYSROOT_DIR/arm64-v8a"
+          mkdir -p "$DEPS_DIR" "$SYSROOT_DIR/arm64-v8a/lib"
           cd "$DEPS_DIR"
           curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz | tar xz
           curl -fsSL https://github.com/kcat/openal-soft/archive/refs/tags/1.23.1.tar.gz | tar xz
@@ -54,6 +54,10 @@ jobs:
           NDK_DIR="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1)}}"
           TOOLCHAIN="$NDK_DIR/build/cmake/android.toolchain.cmake"
           CMAKE_BIN="$SDK_ROOT/cmake/3.29.6/bin/cmake"
+          LLVM_AR="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+          # إنشاء مكتبة rt وهمية لأن Android Bionic لا يملك librt
+          "$LLVM_AR" rcs "$SYSROOT_DIR/arm64-v8a/lib/librt.a"
 
           "$CMAKE_BIN" -S "$DEPS_DIR/SDL2" -B "$WORK/sdl2-build" -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
@@ -83,6 +87,10 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$SYSROOT_DIR/arm64-v8a"
           "$CMAKE_BIN" --build "$WORK/openal-build"
           "$CMAKE_BIN" --install "$WORK/openal-build"
+
+          # ضمان وجود libopenal.a مباشرة داخل SYSROOT_DIR/arm64-v8a/lib
+          find "$SYSROOT_DIR/arm64-v8a" -name "libopenal.*" -exec cp -f {} "$SYSROOT_DIR/arm64-v8a/lib/" \; || true
+          find "$WORK/openal-build" -name "libopenal.a" -exec cp -f {} "$SYSROOT_DIR/arm64-v8a/lib/" \; || true
 
       - name: Auto-port all sources to Android
         run: |
@@ -310,6 +318,8 @@ jobs:
                                     "-DSYSROOT_DIR=${System.getenv('SYSROOT_DIR')}",
                                     "-DCMAKE_PREFIX_PATH=${System.getenv('SYSROOT_DIR')}/arm64-v8a",
                                     "-DSDL2_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/cmake/SDL2",
+                                    "-DOPENAL_LIBRARY=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/libopenal.a",
+                                    "-DOPENAL_INCLUDE_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/include/AL",
                                     "-DCMAKE_C_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_auto_compat.h",
                                     "-DCMAKE_CXX_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_auto_compat.h",
                                     "-DBUILD_SERVER=OFF",
@@ -407,10 +417,15 @@ jobs:
 
           list(APPEND CMAKE_MODULE_PATH "${MOH_ROOT}/cmake")
           list(PREPEND CMAKE_PREFIX_PATH "${SYSROOT_DIR}/arm64-v8a")
+          link_directories("${SYSROOT_DIR}/arm64-v8a/lib")
 
           find_package(SDL2 REQUIRED CONFIG)
 
           add_subdirectory(${MOH_ROOT} openmohaa-build)
+
+          if(TARGET openmohaa)
+            target_link_libraries(openmohaa PRIVATE "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+          endif()
           EOF
 
       - name: Build the APK
