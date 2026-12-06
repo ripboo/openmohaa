@@ -1,0 +1,209 @@
+name: build-openmohaa-android
+on:
+  workflow_dispatch:
+
+env:
+  MOH_ROOT: ${{ github.workspace }}
+  WORK: ${{ github.workspace }}/build/android
+  DEPS_DIR: ${{ github.workspace }}/build/android/deps
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install build tools (flex, bison, cmake, ninja)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flex bison ninja-build cmake imagemagick
+
+      - name: Fetch SDL2 and OpenAL Soft
+        run: |
+          mkdir -p "$DEPS_DIR"
+          cd "$DEPS_DIR"
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz | tar xz
+          curl -fsSL https://github.com/kcat/openal-soft/archive/refs/tags/1.23.1.tar.gz | tar xz
+          mv SDL2-2.30.9 SDL2
+          mv openal-soft-1.23.1 openal-soft
+
+      - name: Generate Android Gradle project
+        run: |
+          P="$WORK/proj"
+          mkdir -p "$P/app/src/main/cpp" \
+                   "$P/app/src/main/java/com/openmohaa/android" \
+                   "$P/app/src/main/java/org/libsdl/app"
+
+          cp "$DEPS_DIR"/SDL2/android-project/app/src/main/java/org/libsdl/app/*.java \
+             "$P/app/src/main/java/org/libsdl/app/"
+
+          cat > "$P/settings.gradle" <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'openmohaa'
+          include ':app'
+          EOF
+
+          cat > "$P/build.gradle" <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+
+          cat > "$P/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx4g
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > "$P/app/build.gradle" <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.openmohaa.android'
+              compileSdk 34
+              ndkVersion = new File(System.getenv('ANDROID_NDK_ROOT') ?: System.getenv('ANDROID_NDK_LATEST_HOME')).name
+              defaultConfig {
+                  applicationId 'com.openmohaa.android'
+                  minSdk 21
+                  targetSdk 29
+                  versionCode 1
+                  versionName '0.1'
+                  ndk { abiFilters 'arm64-v8a' }
+                  externalNativeBuild {
+                      cmake {
+                          arguments "-DANDROID_STL=c++_shared",
+                                    "-DMOH_ROOT=${System.getenv('MOH_ROOT')}",
+                                    "-DDEPS_DIR=${System.getenv('DEPS_DIR')}",
+                                    "-DBUILD_SERVER=OFF",
+                                    "-DBUILD_GAME_QVMS=OFF",
+                                    "-DUSE_INTERNAL_LIBS=ON",
+                                    "-DUSE_RENDERER_DLOPEN=OFF",
+                                    "-DUSE_OPENAL_DLOPEN=OFF"
+                      }
+                  }
+              }
+              externalNativeBuild {
+                  cmake { path 'src/main/cpp/CMakeLists.txt' }
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.debug
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="OpenMoHAA"
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true">
+                  <activity
+                      android:name="com.openmohaa.android.MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode|navigation"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$P/app/src/main/java/com/openmohaa/android/MainActivity.java" <<'EOF'
+          package com.openmohaa.android;
+
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import org.libsdl.app.SDLActivity;
+
+          public class MainActivity extends SDLActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      getWindow().getAttributes().layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  }
+                  super.onCreate(savedInstanceState);
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                  }
+              }
+          }
+          EOF
+
+          cat > "$P/app/src/main/cpp/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.25)
+          project(openmohaa-android C CXX)
+
+          set(SDL_SHARED ON CACHE BOOL "" FORCE)
+          set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+          set(SDL_TEST OFF CACHE BOOL "" FORCE)
+          add_subdirectory(${DEPS_DIR}/SDL2 SDL2-build)
+
+          set(LIBTYPE STATIC CACHE STRING "" FORCE)
+          set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
+          set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
+          set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
+          set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
+          set(ALSOFT_REQUIRE_OPENSL ON CACHE BOOL "" FORCE)
+          add_subdirectory(${DEPS_DIR}/openal-soft openal-build)
+
+          # يربط شجرة CMake الأصلية للمشروع
+          add_subdirectory(${MOH_ROOT} openmohaa-build)
+          EOF
+
+      - name: Build the APK
+        shell: bash
+        working-directory: build/android/proj
+        run: gradle assembleRelease -x lintVitalRelease --no-daemon --stacktrace 2>&1 | tee ../gradle.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openmohaa-android
+          path: |
+            build/android/proj/app/build/outputs/apk/release/*.apk
+            build/android/gradle.log
+          if-no-files-found: warn
