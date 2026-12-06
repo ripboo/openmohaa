@@ -136,7 +136,7 @@ jobs:
               if path.name == "libmumblelink.c" and "__ANDROID__" not in text:
                   text = "#if !defined(__ANDROID__)\n" + text + "\n#endif\n"
 
-              # 2. معالجة pthread_cancel بشكل سليم نحوياً على أندرويد
+              # 2. معالجة pthread_cancel دون كسر الأقواس أو الكتل
               if "pthread_cancel" in text:
                   if "#include <signal.h>" not in text:
                       if "#include <pthread.h>" in text:
@@ -145,18 +145,16 @@ jobs:
                           text = "#include <signal.h>\n" + text
 
                   if path.name == "gsThreadLinux.c":
-                      # معالجة كاملة لجملة if (pthread_cancel(arg) != PTHREAD_NO_ERROR) خارج الأقواس
-                      text = re.sub(
-                          r"if\s*\(\s*pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)\s*!=\s*PTHREAD_NO_ERROR\s*\)",
-                          r"#if defined(__ANDROID__)\n\tif (pthread_kill(\1, SIGTERM) != 0)\n#else\n\tif (pthread_cancel(\1) != PTHREAD_NO_ERROR)\n#endif",
-                          text,
+                      helper = (
+                          "#if defined(__ANDROID__)\n"
+                          "static int android_gs_pthread_cancel(pthread_t t) {\n"
+                          "    return pthread_kill(t, SIGTERM);\n"
+                          "}\n"
+                          "#define pthread_cancel(t) android_gs_pthread_cancel(t)\n"
+                          "#endif\n"
                       )
-                      # لأي استدعاء آخر لـ pthread_cancel في الملف
-                      text = re.sub(
-                          r"pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)",
-                          r"pthread_kill(\1, SIGTERM)",
-                          text,
-                      )
+                      if "android_gs_pthread_cancel" not in text:
+                          text = helper + text
                   else:
                       text = re.sub(
                           r"pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)",
