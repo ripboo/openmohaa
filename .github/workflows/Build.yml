@@ -110,7 +110,6 @@ jobs:
                   except Exception:
                       continue
                   orig_cmake = cmake_text
-                  # إزالة -lrt أو "rt" كخيار ربط مستقل في ملفات CMake لأندرويد
                   cmake_text = re.sub(r"(?<![A-Za-z0-9_])-lrt(?![A-Za-z0-9_])", "", cmake_text)
                   cmake_text = re.sub(r'(\s+)"?rt"?(?=\s|\))', "", cmake_text)
                   if cmake_text != orig_cmake:
@@ -129,11 +128,9 @@ jobs:
 
               orig = text
 
-              # 1. تعطيل دعم Mumble Link المعتمد على POSIX shm على أندرويد
               if path.name == "libmumblelink.c" and "__ANDROID__" not in text:
                   text = "#if !defined(__ANDROID__)\n" + text + "\n#endif\n"
 
-              # 2. معالجة pthread_cancel دون كسر الأقواس أو الكتل
               if "pthread_cancel" in text:
                   if "#include <signal.h>" not in text:
                       if "#include <pthread.h>" in text:
@@ -159,7 +156,6 @@ jobs:
                           text,
                       )
 
-              # 3. حماية execinfo.h وإزالة أي تعليق قديم معطّل لـ backtrace
               if "execinfo.h" in text and "__ANDROID__" not in text:
                   text = re.sub(
                       r"#\s*include\s*<execinfo\.h>",
@@ -172,7 +168,6 @@ jobs:
                   text,
               )
 
-              # 4. حماية تضمينات X11 / GLX / GLEW على أندرويد
               for hdr in ("X11/Xlib.h", "GL/glx.h", "GL/glew.h"):
                   if hdr in text and "__ANDROID__" not in text:
                       text = re.sub(
@@ -181,7 +176,6 @@ jobs:
                           text,
                       )
 
-              # 5. حماية ifaddrs.h وفق إصدار واجهة أندرويد
               if "ifaddrs.h" in text and "__ANDROID__" not in text:
                   text = re.sub(
                       r"#\s*include\s*<ifaddrs\.h>",
@@ -290,14 +284,30 @@ jobs:
 
           entry_bridge_c = root / "build/android/android_sdl_entry.c"
           entry_bridge_c.write_text(r"""#if defined(__ANDROID__)
+          #define SDL_MAIN_HANDLED
           #include "SDL.h"
 
-          extern int main(int argc, char **argv);
+          #ifdef main
+          #undef main
+          #endif
+
+          #ifdef __cplusplus
+          extern "C" {
+          #endif
+
+          extern int SDL_main(int argc, char *argv[]) __attribute__((weak));
 
           __attribute__((weak))
-          int SDL_main(int argc, char *argv[]) {
-              return main(argc, argv);
+          int main(int argc, char **argv) {
+              if (SDL_main) {
+                  return SDL_main(argc, argv);
+              }
+              return 0;
           }
+
+          #ifdef __cplusplus
+          }
+          #endif
           #endif
           """)
 
@@ -359,8 +369,8 @@ jobs:
                                     "-DSDL2_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/cmake/SDL2",
                                     "-DOPENAL_LIBRARY=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/libopenal.a",
                                     "-DOPENAL_INCLUDE_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/include/AL",
-                                    "-DCMAKE_C_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
-                                    "-DCMAKE_CXX_FLAGS=-include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
+                                    "-DCMAKE_C_FLAGS=-DSDL_MAIN_HANDLED -include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
+                                    "-DCMAKE_CXX_FLAGS=-DSDL_MAIN_HANDLED -include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
                                     "-DBUILD_SERVER=OFF",
                                     "-DBUILD_GAME_QVMS=OFF",
                                     "-DUSE_INTERNAL_LIBS=ON",
@@ -690,22 +700,36 @@ jobs:
             endforeach()
           endfunction()
 
-          get_property(all_targets DIRECTORY "${MOH_ROOT}" PROPERTY BUILDSYSTEM_TARGETS)
-          foreach(t IN LISTS all_targets)
-            strip_rt_from_target(${t})
-          endforeach()
+          function(collect_all_targets dir_path out_var)
+            get_property(cur_targets DIRECTORY "${dir_path}" PROPERTY BUILDSYSTEM_TARGETS)
+            get_property(sub_dirs DIRECTORY "${dir_path}" PROPERTY SUBDIRECTORIES)
+            set(acc ${${out_var}})
+            list(APPEND acc ${cur_targets})
+            foreach(sd IN LISTS sub_dirs)
+              collect_all_targets("${sd}" acc)
+            endforeach()
+            list(REMOVE_DUPLICATES acc)
+            set(${out_var} "${acc}" PARENT_SCOPE)
+          endfunction()
 
           add_library(android_sdl_entry STATIC "${MOH_ROOT}/build/android/android_sdl_entry.c")
+          target_compile_definitions(android_sdl_entry PRIVATE SDL_MAIN_HANDLED)
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2)
 
-          set(MOH_TARGETS openmohaa mad_example openmohaa_launcher_base openmohaa_launcher_breakthrough openmohaa_launcher_spearhead)
-          foreach(t IN ITEMS ${MOH_TARGETS})
+          set(all_moh_targets "")
+          collect_all_targets("${MOH_ROOT}" all_moh_targets)
+
+          foreach(t IN LISTS all_moh_targets)
             if(TARGET ${t})
               strip_rt_from_target(${t})
-              if(TARGET SDL2::SDL2main)
-                target_link_libraries(${t} PRIVATE SDL2::SDL2main android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
-              else()
-                target_link_libraries(${t} PRIVATE android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+              get_target_property(tgt_type ${t} TYPE)
+              if(tgt_type STREQUAL "EXECUTABLE")
+                target_compile_definitions(${t} PRIVATE SDL_MAIN_HANDLED)
+                if(TARGET SDL2::SDL2main)
+                  target_link_libraries(${t} PRIVATE SDL2::SDL2main android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+                else()
+                  target_link_libraries(${t} PRIVATE android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+                endif()
               endif()
             endif()
           endforeach()
@@ -720,7 +744,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/android
-          grep -E "(^|[: ])(fatal error|error):|CMake Error|undefined reference to|ld\.lld: error:" -A 2 build/android/gradle.log > build/android/fatal_errors.txt || true
+          grep -E "(^|[: ])(fatal error|error):|CMake Error|undefined reference to|ld\.lld: error:" -B 8 -A 2 build/android/gradle.log | head -n 80 > build/android/fatal_errors.txt || true
           if [ ! -s build/android/fatal_errors.txt ]; then
             tail -n 40 build/android/gradle.log > build/android/fatal_errors.txt
           fi
