@@ -190,6 +190,9 @@ jobs:
           cmake_minimum_required(VERSION 3.25)
           project(openmohaa-android C CXX)
 
+          # إضافة مجلد cmake الخاص بـ OpenMoHAA حتى يجد ملفات identity و compilers/all وغيرها
+          list(APPEND CMAKE_MODULE_PATH "${MOH_ROOT}/cmake")
+
           set(SDL_SHARED ON CACHE BOOL "" FORCE)
           set(SDL_STATIC OFF CACHE BOOL "" FORCE)
           set(SDL_TEST OFF CACHE BOOL "" FORCE)
