@@ -84,7 +84,7 @@ jobs:
           "$CMAKE_BIN" --build "$WORK/openal-build"
           "$CMAKE_BIN" --install "$WORK/openal-build"
 
-      - name: Auto-port sources to Android
+      - name: Auto-port all sources to Android
         run: |
           python3 - <<'EOF'
           import os, pathlib, re
@@ -115,14 +115,13 @@ jobs:
                           text = text.replace("#include <pthread.h>", "#include <pthread.h>\n#include <signal.h>", 1)
                       else:
                           text = "#include <signal.h>\n" + text
-
                   text = re.sub(
                       r"pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)",
                       r"pthread_kill(\1, SIGTERM)",
                       text,
                   )
 
-              # 2. حماية execinfo.h / backtrace غير المتوفرة افتراضياً في Android NDK
+              # 2. حماية execinfo.h ودوال backtrace
               if "execinfo.h" in text and "__ANDROID__" not in text:
                   text = re.sub(
                       r"#\s*include\s*<execinfo\.h>",
@@ -135,12 +134,20 @@ jobs:
                       text,
                   )
 
+              # 3. حماية تضمينات X11 / GLX غير الموجودة على أندرويد
+              for hdr in ("X11/Xlib.h", "GL/glx.h", "GL/glew.h"):
+                  if hdr in text and "__ANDROID__" not in text:
+                      text = re.sub(
+                          rf"#\s*include\s*<{re.escape(hdr)}>",
+                          f"#if !defined(__ANDROID__)\n#include <{hdr}>\n#endif",
+                          text,
+                      )
+
               if text != orig:
                   path.write_text(text)
                   patched_files += 1
                   print(f"Auto-ported: {path.relative_to(root)}")
 
-          # إنشاء ترويسة توافقية عامة تُضمَّن تلقائياً عبر CMake
           compat_hdr = root / "build/android/android_auto_compat.h"
           compat_hdr.parent.mkdir(parents=True, exist_ok=True)
           compat_hdr.write_text(r"""#pragma once
@@ -149,6 +156,7 @@ jobs:
           #include <pthread.h>
           #include <sys/types.h>
           #include <unistd.h>
+          #include <stddef.h>
 
           #ifndef PTHREAD_CANCEL_ENABLE
           #define PTHREAD_CANCEL_ENABLE 0
@@ -179,6 +187,16 @@ jobs:
           }
 
           static inline void pthread_testcancel(void) {}
+
+          static inline int backtrace(void **buffer, int size) {
+              (void)buffer; (void)size; return 0;
+          }
+          static inline char **backtrace_symbols(void *const *buffer, int size) {
+              (void)buffer; (void)size; return NULL;
+          }
+          static inline void backtrace_symbols_fd(void *const *buffer, int size, int fd) {
+              (void)buffer; (void)size; (void)fd;
+          }
           #endif
           """)
 
@@ -346,11 +364,22 @@ jobs:
         working-directory: build/android/proj
         run: gradle assembleRelease -x lintVitalRelease --no-daemon --stacktrace 2>&1 | tee ../gradle.log
 
+      - name: Extract fatal errors only
+        if: failure()
+        run: |
+          mkdir -p build/android
+          grep -E "(^|[: ])(fatal error|error):|CMake Error|undefined reference to|ld\.lld: error:" -A 2 build/android/gradle.log > build/android/fatal_errors.txt || true
+          if [ ! -s build/android/fatal_errors.txt ]; then
+            tail -n 40 build/android/gradle.log > build/android/fatal_errors.txt
+          fi
+          echo "=== FATAL ERRORS FILE ==="
+          cat build/android/fatal_errors.txt
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: openmohaa-android
           path: |
             build/android/proj/app/build/outputs/apk/release/*.apk
-            build/android/gradle.log
+            build/android/fatal_errors.txt
           if-no-files-found: warn
