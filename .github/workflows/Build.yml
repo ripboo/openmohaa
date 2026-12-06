@@ -25,10 +25,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Install build tools (flex, bison, cmake, ninja)
+      - name: Install build tools (flex, bison, ninja, imagemagick)
         run: |
           sudo apt-get update
-          sudo apt-get install -y flex bison ninja-build cmake imagemagick
+          sudo apt-get install -y flex bison ninja-build imagemagick
+
+      - name: Install Android SDK CMake 3.28.1
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "cmake;3.28.1"
 
       - name: Fetch SDL2 and OpenAL Soft
         run: |
@@ -96,7 +101,10 @@ jobs:
                   }
               }
               externalNativeBuild {
-                  cmake { path 'src/main/cpp/CMakeLists.txt' }
+                  cmake {
+                      path 'src/main/cpp/CMakeLists.txt'
+                      version '3.28.1'
+                  }
               }
               buildTypes {
                   release {
