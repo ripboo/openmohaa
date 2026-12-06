@@ -28,12 +28,22 @@ jobs:
       - name: Install build tools (flex, bison, ninja, imagemagick)
         run: |
           sudo apt-get update
-          sudo apt-get install -y flex bison ninja-build imagemagick
+          sudo apt-get install -y flex bison ninja-build imagemagick unzip
 
       - name: Install Android SDK CMake 3.28.1
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "cmake;3.28.1"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          if [ -z "$SDKMANAGER" ]; then
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdtools.zip
+            mkdir -p "$SDK_ROOT/cmdline-tools/latest"
+            unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools_tmp
+            mv /tmp/cmdtools_tmp/cmdline-tools/* "$SDK_ROOT/cmdline-tools/latest/"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmake;3.28.1"
 
       - name: Fetch SDL2 and OpenAL Soft
         run: |
