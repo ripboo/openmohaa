@@ -136,17 +136,25 @@ jobs:
               if path.name == "libmumblelink.c" and "__ANDROID__" not in text:
                   text = "#if !defined(__ANDROID__)\n" + text + "\n#endif\n"
 
-              # 2. معالجة pthread_cancel في gsThreadLinux.c عبر إشارة الخيط
+              # 2. معالجة pthread_cancel بشكل سليم نحوياً على أندرويد
               if "pthread_cancel" in text:
                   if "#include <signal.h>" not in text:
                       if "#include <pthread.h>" in text:
                           text = text.replace("#include <pthread.h>", "#include <pthread.h>\n#include <signal.h>", 1)
                       else:
                           text = "#include <signal.h>\n" + text
+
                   if path.name == "gsThreadLinux.c":
+                      # معالجة كاملة لجملة if (pthread_cancel(arg) != PTHREAD_NO_ERROR) خارج الأقواس
+                      text = re.sub(
+                          r"if\s*\(\s*pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)\s*!=\s*PTHREAD_NO_ERROR\s*\)",
+                          r"#if defined(__ANDROID__)\n\tif (pthread_kill(\1, SIGTERM) != 0)\n#else\n\tif (pthread_cancel(\1) != PTHREAD_NO_ERROR)\n#endif",
+                          text,
+                      )
+                      # لأي استدعاء آخر لـ pthread_cancel في الملف
                       text = re.sub(
                           r"pthread_cancel\s*\(\s*([^,\)\s]+)\s*\)",
-                          r"(#if defined(__ANDROID__)\n        (pthread_kill(\1, SIGTERM) == 0 ? 0 : -1)\n#else\n        pthread_cancel(\1)\n#endif)",
+                          r"pthread_kill(\1, SIGTERM)",
                           text,
                       )
                   else:
