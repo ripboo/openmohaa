@@ -110,12 +110,9 @@ jobs:
                   except Exception:
                       continue
                   orig_cmake = cmake_text
-                  cmake_text = re.sub(
-                      r"(?m)^([^\n#]*\b-lrt\b[^\n]*)$",
-                      r"if(NOT ANDROID)\n\1\nendif()",
-                      cmake_text,
-                  )
-                  cmake_text = re.sub(r"\s+-lrt\b", "", cmake_text)
+                  # إزالة -lrt أو "rt" كخيار ربط مستقل في ملفات CMake لأندرويد
+                  cmake_text = re.sub(r"(?<![A-Za-z0-9_])-lrt(?![A-Za-z0-9_])", "", cmake_text)
+                  cmake_text = re.sub(r'(\s+)"?rt"?(?=\s|\))', "", cmake_text)
                   if cmake_text != orig_cmake:
                       path.write_text(cmake_text)
                       patched_files += 1
@@ -663,9 +660,40 @@ jobs:
           list(PREPEND CMAKE_PREFIX_PATH "${SYSROOT_DIR}/arm64-v8a")
           link_directories("${SYSROOT_DIR}/arm64-v8a/lib")
 
+          foreach(flag_var IN ITEMS
+              CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS
+              CMAKE_C_LINK_EXECUTABLE CMAKE_CXX_LINK_EXECUTABLE)
+            if(DEFINED ${flag_var})
+              string(REGEX REPLACE "(^| )(-lrt|rt)( |$)" " " ${flag_var} "${${flag_var}}")
+              set(${flag_var} "${${flag_var}}" CACHE STRING "" FORCE)
+            endif()
+          endforeach()
+
           find_package(SDL2 REQUIRED CONFIG)
 
           add_subdirectory(${MOH_ROOT} openmohaa-build)
+
+          function(strip_rt_from_target tgt)
+            if(NOT TARGET ${tgt})
+              return()
+            endif()
+            get_target_property(type ${tgt} TYPE)
+            if(type STREQUAL "INTERFACE_LIBRARY")
+              return()
+            endif()
+            foreach(prop IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+              get_target_property(libs ${tgt} ${prop})
+              if(libs)
+                list(REMOVE_ITEM libs rt -lrt)
+                set_target_properties(${tgt} PROPERTIES ${prop} "${libs}")
+              endif()
+            endforeach()
+          endfunction()
+
+          get_property(all_targets DIRECTORY "${MOH_ROOT}" PROPERTY BUILDSYSTEM_TARGETS)
+          foreach(t IN LISTS all_targets)
+            strip_rt_from_target(${t})
+          endforeach()
 
           add_library(android_sdl_entry STATIC "${MOH_ROOT}/build/android/android_sdl_entry.c")
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2)
@@ -673,6 +701,7 @@ jobs:
           set(MOH_TARGETS openmohaa mad_example openmohaa_launcher_base openmohaa_launcher_breakthrough openmohaa_launcher_spearhead)
           foreach(t IN ITEMS ${MOH_TARGETS})
             if(TARGET ${t})
+              strip_rt_from_target(${t})
               if(TARGET SDL2::SDL2main)
                 target_link_libraries(${t} PRIVATE SDL2::SDL2main android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
               else()
