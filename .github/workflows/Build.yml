@@ -6,6 +6,7 @@ env:
   MOH_ROOT: ${{ github.workspace }}
   WORK: ${{ github.workspace }}/build/android
   DEPS_DIR: ${{ github.workspace }}/build/android/deps
+  SYSROOT_DIR: ${{ github.workspace }}/build/android/sysroot
 
 jobs:
   apk:
@@ -40,14 +41,48 @@ jobs:
           mv /tmp/cmake-3.29.6-linux-x86_64 "$SDK_ROOT/cmake/3.29.6"
           "$SDK_ROOT/cmake/3.29.6/bin/cmake" --version
 
-      - name: Fetch SDL2 and OpenAL Soft
+      - name: Fetch and prebuild SDL2 and OpenAL Soft for Android
         run: |
-          mkdir -p "$DEPS_DIR"
+          mkdir -p "$DEPS_DIR" "$SYSROOT_DIR/arm64-v8a"
           cd "$DEPS_DIR"
           curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz | tar xz
           curl -fsSL https://github.com/kcat/openal-soft/archive/refs/tags/1.23.1.tar.gz | tar xz
           mv SDL2-2.30.9 SDL2
           mv openal-soft-1.23.1 openal-soft
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK_DIR="${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1)}}"
+          TOOLCHAIN="$NDK_DIR/build/cmake/android.toolchain.cmake"
+          CMAKE_BIN="$SDK_ROOT/cmake/3.29.6/bin/cmake"
+
+          "$CMAKE_BIN" -S "$DEPS_DIR/SDL2" -B "$WORK/sdl2-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-21 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TEST=OFF \
+            -DCMAKE_INSTALL_PREFIX="$SYSROOT_DIR/arm64-v8a"
+          "$CMAKE_BIN" --build "$WORK/sdl2-build"
+          "$CMAKE_BIN" --install "$WORK/sdl2-build"
+
+          "$CMAKE_BIN" -S "$DEPS_DIR/openal-soft" -B "$WORK/openal-build" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-21 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLIBTYPE=STATIC \
+            -DALSOFT_UTILS=OFF \
+            -DALSOFT_EXAMPLES=OFF \
+            -DALSOFT_TESTS=OFF \
+            -DALSOFT_INSTALL=ON \
+            -DALSOFT_REQUIRE_OPENSL=ON \
+            -DCMAKE_INSTALL_PREFIX="$SYSROOT_DIR/arm64-v8a"
+          "$CMAKE_BIN" --build "$WORK/openal-build"
+          "$CMAKE_BIN" --install "$WORK/openal-build"
 
       - name: Generate Android Gradle project
         run: |
@@ -56,7 +91,6 @@ jobs:
                    "$P/app/src/main/java/com/openmohaa/android" \
                    "$P/app/src/main/java/org/libsdl/app"
 
-          # ربط مجلدي code و cmake ليطابقا المسارات المبنية على CMAKE_SOURCE_DIR
           ln -sfn "$MOH_ROOT/code" "$P/app/src/main/cpp/code"
           ln -sfn "$MOH_ROOT/cmake" "$P/app/src/main/cpp/cmake"
 
@@ -100,7 +134,9 @@ jobs:
                       cmake {
                           arguments "-DANDROID_STL=c++_shared",
                                     "-DMOH_ROOT=${System.getenv('MOH_ROOT')}",
-                                    "-DDEPS_DIR=${System.getenv('DEPS_DIR')}",
+                                    "-DSYSROOT_DIR=${System.getenv('SYSROOT_DIR')}",
+                                    "-DCMAKE_PREFIX_PATH=${System.getenv('SYSROOT_DIR')}/arm64-v8a",
+                                    "-DSDL2_DIR=${System.getenv('SYSROOT_DIR')}/arm64-v8a/lib/cmake/SDL2",
                                     "-DBUILD_SERVER=OFF",
                                     "-DBUILD_GAME_QVMS=OFF",
                                     "-DUSE_INTERNAL_LIBS=ON",
@@ -195,19 +231,9 @@ jobs:
           project(openmohaa-android C CXX)
 
           list(APPEND CMAKE_MODULE_PATH "${MOH_ROOT}/cmake")
+          list(PREPEND CMAKE_PREFIX_PATH "${SYSROOT_DIR}/arm64-v8a")
 
-          set(SDL_SHARED ON CACHE BOOL "" FORCE)
-          set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-          set(SDL_TEST OFF CACHE BOOL "" FORCE)
-          add_subdirectory(${DEPS_DIR}/SDL2 SDL2-build)
-
-          set(LIBTYPE STATIC CACHE STRING "" FORCE)
-          set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
-          set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
-          set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
-          set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
-          set(ALSOFT_REQUIRE_OPENSL ON CACHE BOOL "" FORCE)
-          add_subdirectory(${DEPS_DIR}/openal-soft openal-build)
+          find_package(SDL2 REQUIRED CONFIG)
 
           add_subdirectory(${MOH_ROOT} openmohaa-build)
           EOF
