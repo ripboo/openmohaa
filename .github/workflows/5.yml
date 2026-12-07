@@ -1207,6 +1207,10 @@ jobs:
             if(MOH_CLEAN_SRCS)
               add_library(openmohaa_android_objs OBJECT ${MOH_CLEAN_SRCS})
               target_compile_definitions(openmohaa_android_objs PRIVATE SDL_MAIN_HANDLED)
+              target_include_directories(openmohaa_android_objs PRIVATE
+                "${MOH_ROOT}/code/thirdparty/libmad"
+                "${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build/libmad"
+              )
               if(MOH_TGT_INCS)
                 target_include_directories(openmohaa_android_objs PRIVATE ${MOH_TGT_INCS})
               endif()
