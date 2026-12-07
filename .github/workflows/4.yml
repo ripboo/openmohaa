@@ -1,0 +1,34 @@
+name: Search project files
+
+on:
+  workflow_dispatch:
+
+jobs:
+  search:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Collect all project paths to txt
+        run: |
+          find . -not -path '*/.*' -not -path './build*' -type f \
+            | sed 's#^\./##' \
+            | sort > project_paths.txt
+
+          grep -iE "main|launch|sdl|sys|cmakelists\.txt" project_paths.txt \
+            > candidate_files.txt || true
+
+          echo "Total files: $(wc -l < project_paths.txt)"
+          echo "Candidate files: $(wc -l < candidate_files.txt)"
+
+      - name: Upload paths artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-file-paths
+          path: |
+            project_paths.txt
+            candidate_files.txt
