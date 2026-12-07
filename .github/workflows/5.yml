@@ -295,7 +295,7 @@ jobs:
 
           __attribute__((visibility("default")))
           int SDL_main(int argc, char *argv[]) {
-              __android_log_print(ANDROID_LOG_INFO, "OpenMoHAA", "SDL_main starting mohaa_main");
+              __android_log_print(ANDROID_LOG_INFO, "OpenMoHAA", "SDL_main -> mohaa_main");
               return mohaa_main(argc, argv);
           }
 
@@ -1153,6 +1153,13 @@ jobs:
           target_compile_definitions(android_sdl_entry PRIVATE SDL_MAIN_HANDLED)
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2 log)
 
+          add_library(sys_main_android OBJECT "${MOH_ROOT}/code/sys/sys_main.c")
+          target_compile_definitions(sys_main_android PRIVATE main=mohaa_main SDL_MAIN_HANDLED)
+          if(TARGET openmohaa)
+            target_include_directories(sys_main_android PRIVATE $<TARGET_PROPERTY:openmohaa,INCLUDE_DIRECTORIES>)
+            target_compile_definitions(sys_main_android PRIVATE $<TARGET_PROPERTY:openmohaa,COMPILE_DEFINITIONS>)
+          endif()
+
           set(all_moh_targets "")
           collect_all_targets("${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build" all_moh_targets)
 
@@ -1171,7 +1178,7 @@ jobs:
                   target_link_libraries(${t} PRIVATE ${main_link_libs})
                 endif()
               elseif(tgt_type STREQUAL "STATIC_LIBRARY" OR tgt_type STREQUAL "OBJECT_LIBRARY")
-                if(NOT (${t} MATCHES "^(game|cgame|android_sdl_entry)$"))
+                if(NOT (${t} MATCHES "^(game|cgame|android_sdl_entry|sys_main_android)$"))
                   list(APPEND found_obj_libs $<TARGET_OBJECTS:${t}>)
                 endif()
               endif()
@@ -1186,7 +1193,7 @@ jobs:
             get_target_property(main_type main TYPE)
             if(main_type STREQUAL "SHARED_LIBRARY")
               target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
-              target_link_libraries(main PRIVATE ${main_link_libs})
+              target_link_libraries(main PRIVATE $<TARGET_OBJECTS:sys_main_android> ${main_link_libs})
               target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
               set_target_properties(main PROPERTIES
                 PREFIX "lib"
@@ -1199,6 +1206,7 @@ jobs:
             add_library(main SHARED
               "${MOH_ROOT}/build/android/android_sdl_entry.c"
               "${MOH_ROOT}/build/android/android_linker_stubs.c"
+              $<TARGET_OBJECTS:sys_main_android>
             )
             set_target_properties(main PROPERTIES
               PREFIX "lib"
