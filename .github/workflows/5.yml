@@ -286,6 +286,7 @@ jobs:
           entry_bridge_c.write_text(r"""#if defined(__ANDROID__)
           #include <jni.h>
           #include <android/log.h>
+          #include <unistd.h>
 
           #ifdef __cplusplus
           extern "C" {
@@ -295,8 +296,10 @@ jobs:
 
           __attribute__((visibility("default")))
           int SDL_main(int argc, char *argv[]) {
-              __android_log_print(ANDROID_LOG_INFO, "OpenMoHAA", "SDL_main -> mohaa_main");
-              return mohaa_main(argc, argv);
+              __android_log_print(ANDROID_LOG_ERROR, "OpenMoHAA", "SDL_main -> mohaa_main (pid=%d, argc=%d)", (int)getpid(), argc);
+              int rc = mohaa_main(argc, argv);
+              __android_log_print(ANDROID_LOG_ERROR, "OpenMoHAA", "mohaa_main returned %d (pid=%d)", rc, (int)getpid());
+              return rc;
           }
 
           JNIEXPORT void JNICALL __attribute__((weak, visibility("default")))
@@ -518,6 +521,8 @@ jobs:
           import android.view.MotionEvent;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.view.WindowInsets;
+          import android.view.WindowInsetsController;
           import android.view.WindowManager;
           import android.widget.Button;
           import android.widget.FrameLayout;
@@ -556,10 +561,26 @@ jobs:
                       getWindow().getAttributes().layoutInDisplayCutoutMode =
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                   }
+                  applySystemBarsConfig();
                   ensureStoragePermissionAndDirs();
                   saveLogsToGameDir();
                   super.onCreate(savedInstanceState);
                   setupTouchControls();
+              }
+
+              private void applySystemBarsConfig() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                      getWindow().setDecorFitsSystemWindows(false);
+                      WindowInsetsController controller = getWindow().getInsetsController();
+                      if (controller != null) {
+                          controller.hide(
+                              WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars()
+                          );
+                          controller.setSystemBarsBehavior(
+                              WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                          );
+                      }
+                  }
               }
 
               private File getGameRootDir() {
@@ -1084,13 +1105,7 @@ jobs:
               public void onWindowFocusChanged(boolean hasFocus) {
                   super.onWindowFocusChanged(hasFocus);
                   if (hasFocus) {
-                      getWindow().getDecorView().setSystemUiVisibility(
-                          View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                          | View.SYSTEM_UI_FLAG_FULLSCREEN
-                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                          | View.SYSTEM_UI_FLAG_FULLSCREEN
-                          | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                      applySystemBarsConfig();
                   }
               }
           }
@@ -1221,18 +1236,6 @@ jobs:
             endif()
           endif()
 
-          file(GLOB_RECURSE ENGINE_OBJ_FILES
-            "${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build/*.o"
-          )
-
-          set(FILTERED_ENGINE_OBJS "")
-          foreach(obj_file IN LISTS ENGINE_OBJ_FILES)
-            if(NOT (${obj_file} MATCHES "(_CMakeLTOTest|(^|/)(game|cgame|mad_example|minimad\\.c|launch_main\\.cpp|sys_main\\.c)\\.o$)"))
-              list(APPEND FILTERED_ENGINE_OBJS "${obj_file}")
-            endif()
-          endforeach()
-          list(REMOVE_DUPLICATES FILTERED_ENGINE_OBJS)
-
           add_library(main SHARED
             "${MOH_ROOT}/build/android/android_sdl_entry.c"
             "${MOH_ROOT}/build/android/android_linker_stubs.c"
@@ -1248,9 +1251,9 @@ jobs:
           target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
           target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
           if(found_obj_libs)
-            target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${found_obj_libs} ${main_link_libs})
+            target_link_libraries(main PRIVATE ${found_obj_libs} ${main_link_libs})
           else()
-            target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${main_link_libs})
+            target_link_libraries(main PRIVATE ${main_link_libs})
           endif()
 
           file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_so_files.cmake" [[
