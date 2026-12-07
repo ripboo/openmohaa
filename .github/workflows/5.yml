@@ -1,3 +1,4 @@
+
 name: build-openmohaa-android
 on:
   workflow_dispatch:
@@ -339,6 +340,44 @@ jobs:
 
           cp "$DEPS_DIR"/SDL2/android-project/app/src/main/java/org/libsdl/app/*.java \
              "$P/app/src/main/java/org/libsdl/app/"
+
+          cat > "$MOH_ROOT/build/android/android_linker_stubs.c" <<'EOF'
+          #if defined(__ANDROID__)
+          #include <stddef.h>
+
+          #define WEAK_STUB __attribute__((weak))
+
+          WEAK_STUB int ServerListGetNumMasters(void *sl) { (void)sl; return 0; }
+          WEAK_STUB int ServerListGetMsPort(void *sl, int idx) { (void)sl; (void)idx; return 0; }
+          WEAK_STUB const char *ServerListGetHost(void *sl, int idx) { (void)sl; (void)idx; return ""; }
+
+          WEAK_STUB const char *gt2GetRemoteIP(void *conn) { (void)conn; return "0.0.0.0"; }
+          WEAK_STUB unsigned short gt2GetRemotePort(void *conn) { (void)conn; return 0; }
+          WEAK_STUB int gt2Accept(void *conn, void *callbacks) { (void)conn; (void)callbacks; return 0; }
+          WEAK_STUB void gt2Reject(void *conn, const char *reason) { (void)conn; (void)reason; }
+          WEAK_STUB const char *gt2AddressToString(unsigned int ip, unsigned short port, char *buf) {
+              (void)ip; (void)port;
+              if (buf) buf[0] = '\0';
+              return buf ? buf : "";
+          }
+          WEAK_STUB int gt2CreateSocket(void **sock, const char *addr, int outBufSize, int inBufSize, void *cb) {
+              (void)sock; (void)addr; (void)outBufSize; (void)inBufSize; (void)cb;
+              return -1;
+          }
+          WEAK_STUB void gt2SetUnrecognizedMessageCallback(void *sock, void *cb) { (void)sock; (void)cb; }
+
+          WEAK_STUB void *ghttpNewPost(const char *url) { (void)url; return NULL; }
+          WEAK_STUB void ghttpPostSetAutoFree(void *post, int autoFree) { (void)post; (void)autoFree; }
+          WEAK_STUB int ghttpPostAddXml(void *post, void *xml) { (void)post; (void)xml; return 0; }
+          WEAK_STUB int ghttpGetExA(const char *url, const char *headers, void *post, int throttle, int blocking, void *progressCb, void *completedCb, void *param) {
+              (void)url; (void)headers; (void)post; (void)throttle; (void)blocking; (void)progressCb; (void)completedCb; (void)param;
+              return -1;
+          }
+          WEAK_STUB void ghttpRequestThink(void *req) { (void)req; }
+          WEAK_STUB void ghttpFreePost(void *post) { (void)post; }
+          WEAK_STUB void ghttpCancelRequest(void *req) { (void)req; }
+          #endif
+          EOF
 
           cat > "$P/settings.gradle" <<'EOF'
           pluginManagement {
@@ -1036,14 +1075,17 @@ jobs:
             set(${out_var} "${acc}" PARENT_SCOPE)
           endfunction()
 
-          add_library(android_sdl_entry STATIC "${MOH_ROOT}/build/android/android_sdl_entry.c")
+          add_library(android_sdl_entry STATIC
+            "${MOH_ROOT}/build/android/android_sdl_entry.c"
+            "${MOH_ROOT}/build/android/android_linker_stubs.c"
+          )
           target_compile_definitions(android_sdl_entry PRIVATE SDL_MAIN_HANDLED)
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2 log)
 
           set(all_moh_targets "")
           collect_all_targets("${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build" all_moh_targets)
 
-          set(main_link_libs android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log)
+          set(main_link_libs android_sdl_entry SDL2::SDL2 "${SYSROOT_DIR}/arm64-v8a/lib/libopenal.a" OpenSLES log c++_shared)
           set(found_obj_libs "")
 
           foreach(t IN LISTS all_moh_targets)
@@ -1072,14 +1114,19 @@ jobs:
               target_link_libraries(main PRIVATE ${main_link_libs})
               set_target_properties(main PROPERTIES
                 PREFIX "lib"
+                LINKER_LANGUAGE CXX
                 LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
                 RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
               )
             endif()
           else()
-            add_library(main SHARED "${MOH_ROOT}/build/android/android_sdl_entry.c")
+            add_library(main SHARED
+              "${MOH_ROOT}/build/android/android_sdl_entry.c"
+              "${MOH_ROOT}/build/android/android_linker_stubs.c"
+            )
             set_target_properties(main PROPERTIES
               PREFIX "lib"
+              LINKER_LANGUAGE CXX
               LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
               RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
             )
