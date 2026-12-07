@@ -1153,6 +1153,10 @@ jobs:
           target_compile_definitions(android_sdl_entry PRIVATE SDL_MAIN_HANDLED)
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2 log)
 
+          set_source_files_properties("${MOH_ROOT}/code/sys/sys_main.c" PROPERTIES
+            COMPILE_DEFINITIONS "main=mohaa_main"
+          )
+
           add_library(sys_main_android OBJECT "${MOH_ROOT}/code/sys/sys_main.c")
           target_compile_definitions(sys_main_android PRIVATE main=mohaa_main SDL_MAIN_HANDLED)
           if(TARGET openmohaa)
@@ -1185,15 +1189,23 @@ jobs:
             endif()
           endforeach()
 
-          set_source_files_properties("${MOH_ROOT}/code/sys/sys_main.c" PROPERTIES
-            COMPILE_DEFINITIONS "main=mohaa_main"
+          file(GLOB_RECURSE ENGINE_OBJ_FILES
+            "${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build/*.o"
           )
+
+          set(FILTERED_ENGINE_OBJS "")
+          foreach(obj_file IN LISTS ENGINE_OBJ_FILES)
+            if(NOT (${obj_file} MATCHES "(^|/)(game|cgame|launch_main\\.cpp|sys_main\\.c)\\.o$"))
+              list(APPEND FILTERED_ENGINE_OBJS "${obj_file}")
+            endif()
+          endforeach()
+          list(REMOVE_DUPLICATES FILTERED_ENGINE_OBJS)
 
           if(TARGET main)
             get_target_property(main_type main TYPE)
             if(main_type STREQUAL "SHARED_LIBRARY")
               target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
-              target_link_libraries(main PRIVATE $<TARGET_OBJECTS:sys_main_android> ${main_link_libs})
+              target_link_libraries(main PRIVATE $<TARGET_OBJECTS:sys_main_android> ${FILTERED_ENGINE_OBJS} ${main_link_libs})
               target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
               set_target_properties(main PROPERTIES
                 PREFIX "lib"
@@ -1217,9 +1229,9 @@ jobs:
             target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
             target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
             if(found_obj_libs)
-              target_link_libraries(main PRIVATE ${found_obj_libs} ${main_link_libs})
+              target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${found_obj_libs} ${main_link_libs})
             else()
-              target_link_libraries(main PRIVATE ${main_link_libs})
+              target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${main_link_libs})
             endif()
           endif()
 
@@ -1244,6 +1256,9 @@ jobs:
             COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/copy_so_files.cmake"
             DEPENDS main
           )
+          if(TARGET openmohaa)
+            add_dependencies(copy_openmohaa_android_libs openmohaa)
+          endif()
           EOF
 
       - name: Build the APK
