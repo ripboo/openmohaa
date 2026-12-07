@@ -520,6 +520,7 @@ jobs:
           import android.os.Bundle;
           import android.os.Environment;
           import android.provider.Settings;
+          import android.util.Log;
           import android.util.TypedValue;
           import android.view.Gravity;
           import android.view.KeyEvent;
@@ -529,7 +530,14 @@ jobs:
           import android.view.WindowManager;
           import android.widget.Button;
           import android.widget.FrameLayout;
+          import java.io.BufferedReader;
+          import java.io.BufferedWriter;
           import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.FileReader;
+          import java.io.FileWriter;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
           import java.util.HashMap;
           import java.util.Map;
           import org.libsdl.app.SDLActivity;
@@ -559,8 +567,61 @@ jobs:
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                   }
                   ensureStoragePermissionAndDirs();
+                  saveLogsToGameDir();
                   super.onCreate(savedInstanceState);
                   setupTouchControls();
+              }
+
+              private File getGameRootDir() {
+                  return new File(Environment.getExternalStorageDirectory(), "OpenMoHAA");
+              }
+
+              private void saveLogsToGameDir() {
+                  try {
+                      File gameRoot = getGameRootDir();
+                      if (!gameRoot.exists()) {
+                          gameRoot.mkdirs();
+                      }
+                      if (!gameRoot.canWrite()) {
+                          return;
+                      }
+                      File fullLogFile = new File(gameRoot, "last_log.txt");
+                      File errLogFile = new File(gameRoot, "error_log.txt");
+
+                      Process p = Runtime.getRuntime().exec(
+                          new String[]{"logcat", "-d", "-t", "5000", "-v", "threadtime"});
+                      InputStream in = p.getInputStream();
+                      FileOutputStream out = new FileOutputStream(fullLogFile);
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = in.read(buf)) > 0) {
+                          out.write(buf, 0, n);
+                      }
+                      out.close();
+                      in.close();
+
+                      BufferedReader reader = new BufferedReader(new FileReader(fullLogFile));
+                      BufferedWriter errWriter = new BufferedWriter(new FileWriter(errLogFile));
+                      String line;
+                      while ((line = reader.readLine()) != null) {
+                          String lower = line.toLowerCase();
+                          if (lower.contains("fatal")
+                                  || lower.contains("androidruntime")
+                                  || lower.contains("sigsegv")
+                                  || lower.contains("sigabrt")
+                                  || lower.contains("error")
+                                  || lower.contains("dlopen failed")
+                                  || lower.contains("unsatisfiedlinkerror")
+                                  || line.contains(" E/")) {
+                              errWriter.write(line);
+                              errWriter.newLine();
+                          }
+                      }
+                      errWriter.close();
+                      reader.close();
+                  } catch (Throwable t) {
+                      Log.w("OpenMoHAA", "Failed saving logs to game dir: " + t.getMessage());
+                  }
               }
 
               private void ensureStoragePermissionAndDirs() {
@@ -593,7 +654,7 @@ jobs:
               }
 
               private void prepareGameDirectories() {
-                  File gameRoot = new File(Environment.getExternalStorageDirectory(), "OpenMoHAA");
+                  File gameRoot = getGameRootDir();
                   File mainDir = new File(gameRoot, "main");
                   if (!mainDir.exists()) {
                       mainDir.mkdirs();
@@ -606,6 +667,7 @@ jobs:
                   if (requestCode == REQ_MANAGE_STORAGE) {
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
                           prepareGameDirectories();
+                          saveLogsToGameDir();
                       }
                   }
               }
@@ -616,15 +678,17 @@ jobs:
                   if (requestCode == REQ_LEGACY_STORAGE && grantResults.length > 0
                           && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                       prepareGameDirectories();
+                      saveLogsToGameDir();
                   }
               }
 
               @Override
               protected String[] getArguments() {
-                  String basePath = new File(Environment.getExternalStorageDirectory(), "OpenMoHAA").getAbsolutePath();
+                  String basePath = getGameRootDir().getAbsolutePath();
                   return new String[]{
                       "+set", "fs_basepath", basePath,
                       "+set", "fs_homepath", basePath,
+                      "+set", "logfile", "2",
                       "+set", "net_noudp", "1",
                       "+set", "net_noipx", "1"
                   };
