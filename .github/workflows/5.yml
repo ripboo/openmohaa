@@ -1,4 +1,3 @@
-
 name: build-openmohaa-android
 on:
   workflow_dispatch:
@@ -365,7 +364,27 @@ jobs:
               return -1;
           }
           WEAK_STUB void gt2SetUnrecognizedMessageCallback(void *sock, void *cb) { (void)sock; (void)cb; }
+          WEAK_STUB int gt2Listen(void *sock, void *cb) { (void)sock; (void)cb; return -1; }
+          WEAK_STUB unsigned int gt2GetLocalIP(void *sock) { (void)sock; return 0; }
+          WEAK_STUB unsigned short gt2GetLocalPort(void *sock) { (void)sock; return 0; }
+          WEAK_STUB int gt2GetConnectionState(void *conn) { (void)conn; return 0; }
+          WEAK_STUB int gt2Connect(void *sock, void **conn, const char *remoteAddr, int timeout, void *cb, int blocking) {
+              (void)sock; (void)conn; (void)remoteAddr; (void)timeout; (void)cb; (void)blocking;
+              return -1;
+          }
+          WEAK_STUB int gt2GetOutgoingBufferSize(void *conn) { (void)conn; return 0; }
+          WEAK_STUB int gt2Send(void *conn, const char *msg, int len, int reliable) {
+              (void)conn; (void)msg; (void)len; (void)reliable;
+              return -1;
+          }
+          WEAK_STUB void gt2Think(void *sock) { (void)sock; }
+          WEAK_STUB void gt2CloseSocket(void *sock) { (void)sock; }
+          WEAK_STUB void gt2CloseAllConnections(void *sock) { (void)sock; }
+          WEAK_STUB int gt2GetSocketSOCKET(void *sock) { (void)sock; return -1; }
+          WEAK_STUB int gt2GetOutgoingBufferFreeSpace(void *conn) { (void)conn; return 0; }
 
+          WEAK_STUB void ghttpStartup(void) {}
+          WEAK_STUB void ghttpCleanup(void) {}
           WEAK_STUB void *ghttpNewPost(const char *url) { (void)url; return NULL; }
           WEAK_STUB void ghttpPostSetAutoFree(void *post, int autoFree) { (void)post; (void)autoFree; }
           WEAK_STUB int ghttpPostAddXml(void *post, void *xml) { (void)post; (void)xml; return 0; }
@@ -376,6 +395,7 @@ jobs:
           WEAK_STUB void ghttpRequestThink(void *req) { (void)req; }
           WEAK_STUB void ghttpFreePost(void *post) { (void)post; }
           WEAK_STUB void ghttpCancelRequest(void *req) { (void)req; }
+          WEAK_STUB void ghttpThink(void) {}
           #endif
           EOF
 
@@ -1075,10 +1095,7 @@ jobs:
             set(${out_var} "${acc}" PARENT_SCOPE)
           endfunction()
 
-          add_library(android_sdl_entry STATIC
-            "${MOH_ROOT}/build/android/android_sdl_entry.c"
-            "${MOH_ROOT}/build/android/android_linker_stubs.c"
-          )
+          add_library(android_sdl_entry STATIC "${MOH_ROOT}/build/android/android_sdl_entry.c")
           target_compile_definitions(android_sdl_entry PRIVATE SDL_MAIN_HANDLED)
           target_link_libraries(android_sdl_entry PRIVATE SDL2::SDL2 log)
 
