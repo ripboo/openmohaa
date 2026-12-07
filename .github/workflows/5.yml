@@ -986,6 +986,9 @@ jobs:
           list(PREPEND CMAKE_PREFIX_PATH "${SYSROOT_DIR}/arm64-v8a")
           link_directories("${SYSROOT_DIR}/arm64-v8a/lib")
 
+          set(JNI_OUT_DIR "${CMAKE_SOURCE_DIR}/../../jniLibs/arm64-v8a")
+          file(MAKE_DIRECTORY "${JNI_OUT_DIR}")
+
           foreach(flag_var IN ITEMS
               CMAKE_EXE_LINKER_FLAGS CMAKE_SHARED_LINKER_FLAGS CMAKE_MODULE_LINKER_FLAGS
               CMAKE_C_LINK_EXECUTABLE CMAKE_CXX_LINK_EXECUTABLE)
@@ -1057,31 +1060,54 @@ jobs:
             endif()
           endforeach()
 
-          # Build libmain.so with explicit "lib" prefix so SDLActivity's dlopen("libmain.so") succeeds
-          add_library(main SHARED "${MOH_ROOT}/build/android/android_sdl_entry.c")
-          set_target_properties(main PROPERTIES PREFIX "lib")
-          target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
-          if(found_obj_libs)
-            target_link_libraries(main PRIVATE -Wl,--whole-archive ${found_obj_libs} -Wl,--no-whole-archive ${main_link_libs})
+          if(TARGET main)
+            get_target_property(main_type main TYPE)
+            if(main_type STREQUAL "SHARED_LIBRARY")
+              target_sources(main PRIVATE "${MOH_ROOT}/build/android/android_sdl_entry.c")
+              target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
+              target_link_libraries(main PRIVATE ${main_link_libs})
+              set_target_properties(main PROPERTIES
+                PREFIX "lib"
+                LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+                RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+              )
+            endif()
           else()
-            target_link_libraries(main PRIVATE ${main_link_libs})
+            add_library(main SHARED "${MOH_ROOT}/build/android/android_sdl_entry.c")
+            set_target_properties(main PROPERTIES
+              PREFIX "lib"
+              LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+              RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+            )
+            target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
+            if(found_obj_libs)
+              target_link_libraries(main PRIVATE -Wl,--whole-archive ${found_obj_libs} -Wl,--no-whole-archive ${main_link_libs})
+            else()
+              target_link_libraries(main PRIVATE ${main_link_libs})
+            endif()
           endif()
 
-          add_custom_command(TARGET main POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/../../jniLibs/arm64-v8a"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:main>" "${CMAKE_SOURCE_DIR}/../../jniLibs/arm64-v8a/libmain.so"
-          )
-
-          foreach(t IN LISTS all_moh_targets)
-            if(TARGET ${t})
-              get_target_property(tgt_type ${t} TYPE)
-              if(tgt_type STREQUAL "SHARED_LIBRARY")
-                add_custom_command(TARGET ${t} POST_BUILD
-                  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${t}>" "${CMAKE_SOURCE_DIR}/../../jniLibs/arm64-v8a/"
-                )
-              endif()
+          file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_so_files.cmake" [[
+          file(GLOB_RECURSE BUILT_SO_FILES "${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build/*.so")
+          foreach(so_path IN LISTS BUILT_SO_FILES)
+            get_filename_component(so_name "${so_path}" NAME)
+            if(NOT so_name MATCHES "^lib")
+              set(dest_name "lib${so_name}")
+            else()
+              set(dest_name "${so_name}")
             endif()
+            file(COPY_FILE "${so_path}" "${JNI_OUT_DIR}/${dest_name}" ONLY_IF_DIFFERENT)
           endforeach()
+          ]])
+
+          add_custom_target(copy_openmohaa_android_libs ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${JNI_OUT_DIR}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${SYSROOT_DIR}/arm64-v8a/lib/libSDL2.so"
+                    "${JNI_OUT_DIR}/libSDL2.so"
+            COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_BINARY_DIR}/copy_so_files.cmake"
+            DEPENDS main
+          )
           EOF
 
       - name: Build the APK
