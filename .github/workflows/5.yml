@@ -1195,7 +1195,7 @@ jobs:
 
           set(FILTERED_ENGINE_OBJS "")
           foreach(obj_file IN LISTS ENGINE_OBJ_FILES)
-            if(NOT (${obj_file} MATCHES "(^|/)(game|cgame|launch_main\\.cpp|sys_main\\.c)\\.o$"))
+            if(NOT (${obj_file} MATCHES "(_CMakeLTOTest|(^|/)(game|cgame|mad_example|minimad\\.c|launch_main\\.cpp|sys_main\\.c)\\.o$)"))
               list(APPEND FILTERED_ENGINE_OBJS "${obj_file}")
             endif()
           endforeach()
