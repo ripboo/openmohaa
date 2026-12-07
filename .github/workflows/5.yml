@@ -308,7 +308,7 @@ jobs:
               return 0;
           }
 
-          JNIEXPORT void JNICALL
+          JNIEXPORT void JNICALL __attribute__((weak))
           Java_org_libsdl_app_SDLActivity_nativeInit(JNIEnv* env, jclass cls, jobject obj) {
               (void)env;
               (void)cls;
@@ -385,9 +385,14 @@ jobs:
                                     "-DCMAKE_C_FLAGS=-DSDL_MAIN_HANDLED -include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
                                     "-DCMAKE_CXX_FLAGS=-DSDL_MAIN_HANDLED -include ${System.getenv('MOH_ROOT')}/build/android/android_platform_compat.h",
                                     "-DBUILD_SERVER=OFF",
+                                    "-DBUILD_CLIENT=ON",
+                                    "-DBUILD_RENDERER_GL1=ON",
+                                    "-DBUILD_RENDERER_GL2=OFF",
+                                    "-DBUILD_GAME_LIBRARIES=ON",
                                     "-DBUILD_GAME_QVMS=OFF",
                                     "-DUSE_INTERNAL_LIBS=ON",
                                     "-DUSE_RENDERER_DLOPEN=OFF",
+                                    "-DUSE_OPENAL=ON",
                                     "-DUSE_OPENAL_DLOPEN=OFF"
                       }
                   }
@@ -1063,7 +1068,6 @@ jobs:
           if(TARGET main)
             get_target_property(main_type main TYPE)
             if(main_type STREQUAL "SHARED_LIBRARY")
-              target_sources(main PRIVATE "${MOH_ROOT}/build/android/android_sdl_entry.c")
               target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
               target_link_libraries(main PRIVATE ${main_link_libs})
               set_target_properties(main PROPERTIES
