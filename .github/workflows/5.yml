@@ -284,31 +284,22 @@ jobs:
 
           entry_bridge_c = root / "build/android/android_sdl_entry.c"
           entry_bridge_c.write_text(r"""#if defined(__ANDROID__)
-          #define SDL_MAIN_HANDLED
-          #include "SDL.h"
           #include <jni.h>
           #include <android/log.h>
-
-          #ifdef main
-          #undef main
-          #endif
 
           #ifdef __cplusplus
           extern "C" {
           #endif
 
-          extern int SDL_main(int argc, char *argv[]) __attribute__((weak));
+          extern int mohaa_main(int argc, char **argv);
 
-          __attribute__((weak))
-          int main(int argc, char **argv) {
-              if (SDL_main) {
-                  return SDL_main(argc, argv);
-              }
-              __android_log_print(ANDROID_LOG_WARN, "OpenMoHAA", "SDL_main symbol not found");
-              return 0;
+          __attribute__((visibility("default")))
+          int SDL_main(int argc, char *argv[]) {
+              __android_log_print(ANDROID_LOG_INFO, "OpenMoHAA", "SDL_main starting mohaa_main");
+              return mohaa_main(argc, argv);
           }
 
-          JNIEXPORT void JNICALL __attribute__((weak))
+          JNIEXPORT void JNICALL __attribute__((weak, visibility("default")))
           Java_org_libsdl_app_SDLActivity_nativeInit(JNIEnv* env, jclass cls, jobject obj) {
               (void)env;
               (void)cls;
@@ -537,7 +528,6 @@ jobs:
           import java.io.FileReader;
           import java.io.FileWriter;
           import java.io.InputStream;
-          import java.io.InputStreamReader;
           import java.util.HashMap;
           import java.util.Map;
           import org.libsdl.app.SDLActivity;
@@ -1188,11 +1178,16 @@ jobs:
             endif()
           endforeach()
 
+          set_source_files_properties("${MOH_ROOT}/code/sys/sys_main.c" PROPERTIES
+            COMPILE_DEFINITIONS "main=mohaa_main"
+          )
+
           if(TARGET main)
             get_target_property(main_type main TYPE)
             if(main_type STREQUAL "SHARED_LIBRARY")
               target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
               target_link_libraries(main PRIVATE ${main_link_libs})
+              target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
               set_target_properties(main PROPERTIES
                 PREFIX "lib"
                 LINKER_LANGUAGE CXX
@@ -1212,6 +1207,7 @@ jobs:
               RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
             )
             target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
+            target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
             if(found_obj_libs)
               target_link_libraries(main PRIVATE ${found_obj_libs} ${main_link_libs})
             else()
