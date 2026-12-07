@@ -1189,6 +1189,34 @@ jobs:
             endif()
           endforeach()
 
+          set(ENGINE_EXTRA_OBJS "")
+          if(TARGET openmohaa)
+            get_target_property(MOH_TGT_SRCS openmohaa SOURCES)
+            get_target_property(MOH_TGT_INCS openmohaa INCLUDE_DIRECTORIES)
+            get_target_property(MOH_TGT_DEFS openmohaa COMPILE_DEFINITIONS)
+            set(MOH_CLEAN_SRCS "")
+            foreach(s IN LISTS MOH_TGT_SRCS)
+              if(NOT (${s} MATCHES "(^|/)sys_main\\.c$"))
+                if(IS_ABSOLUTE "${s}")
+                  list(APPEND MOH_CLEAN_SRCS "${s}")
+                else()
+                  list(APPEND MOH_CLEAN_SRCS "${MOH_ROOT}/${s}")
+                endif()
+              endif()
+            endforeach()
+            if(MOH_CLEAN_SRCS)
+              add_library(openmohaa_android_objs OBJECT ${MOH_CLEAN_SRCS})
+              target_compile_definitions(openmohaa_android_objs PRIVATE SDL_MAIN_HANDLED)
+              if(MOH_TGT_INCS)
+                target_include_directories(openmohaa_android_objs PRIVATE ${MOH_TGT_INCS})
+              endif()
+              if(MOH_TGT_DEFS)
+                target_compile_definitions(openmohaa_android_objs PRIVATE ${MOH_TGT_DEFS})
+              endif()
+              list(APPEND ENGINE_EXTRA_OBJS $<TARGET_OBJECTS:openmohaa_android_objs>)
+            endif()
+          endif()
+
           file(GLOB_RECURSE ENGINE_OBJ_FILES
             "${CMAKE_CURRENT_BINARY_DIR}/openmohaa-build/*.o"
           )
@@ -1201,38 +1229,24 @@ jobs:
           endforeach()
           list(REMOVE_DUPLICATES FILTERED_ENGINE_OBJS)
 
-          if(TARGET main)
-            get_target_property(main_type main TYPE)
-            if(main_type STREQUAL "SHARED_LIBRARY")
-              target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
-              target_link_libraries(main PRIVATE $<TARGET_OBJECTS:sys_main_android> ${FILTERED_ENGINE_OBJS} ${main_link_libs})
-              target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
-              set_target_properties(main PROPERTIES
-                PREFIX "lib"
-                LINKER_LANGUAGE CXX
-                LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
-                RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
-              )
-            endif()
+          add_library(main SHARED
+            "${MOH_ROOT}/build/android/android_sdl_entry.c"
+            "${MOH_ROOT}/build/android/android_linker_stubs.c"
+            $<TARGET_OBJECTS:sys_main_android>
+            ${ENGINE_EXTRA_OBJS}
+          )
+          set_target_properties(main PROPERTIES
+            PREFIX "lib"
+            LINKER_LANGUAGE CXX
+            LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+            RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
+          )
+          target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
+          target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
+          if(found_obj_libs)
+            target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${found_obj_libs} ${main_link_libs})
           else()
-            add_library(main SHARED
-              "${MOH_ROOT}/build/android/android_sdl_entry.c"
-              "${MOH_ROOT}/build/android/android_linker_stubs.c"
-              $<TARGET_OBJECTS:sys_main_android>
-            )
-            set_target_properties(main PROPERTIES
-              PREFIX "lib"
-              LINKER_LANGUAGE CXX
-              LIBRARY_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
-              RUNTIME_OUTPUT_DIRECTORY "${JNI_OUT_DIR}"
-            )
-            target_compile_definitions(main PRIVATE SDL_MAIN_HANDLED)
-            target_link_options(main PRIVATE "-Wl,--undefined=SDL_main")
-            if(found_obj_libs)
-              target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${found_obj_libs} ${main_link_libs})
-            else()
-              target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${main_link_libs})
-            endif()
+            target_link_libraries(main PRIVATE ${FILTERED_ENGINE_OBJS} ${main_link_libs})
           endif()
 
           file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_so_files.cmake" [[
