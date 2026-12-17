@@ -15,348 +15,403 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
 
+      - name: Prepare log directory
+        run: |
+          mkdir -p logs
+          touch logs/step-01-deps.log logs/step-02-patch.log logs/step-03-native.log logs/step-04-gradle.log
+
       - name: Tools and dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build flex bison
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-          git clone --depth 1 -b release-2.32.8 https://github.com/libsdl-org/SDL.git deps/SDL
-          git clone --depth 1 -b 1.24.3 https://github.com/kcat/openal-soft.git deps/openal
-          git clone --depth 1 -b v1.1.6 https://github.com/ptitSeb/gl4es.git deps/gl4es
+          set -uo pipefail
+          {
+            sudo apt-get update
+            sudo apt-get install -y ninja-build flex bison
+            yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+            git clone --depth 1 -b release-2.32.8 https://github.com/libsdl-org/SDL.git deps/SDL
+            git clone --depth 1 -b 1.24.3 https://github.com/kcat/openal-soft.git deps/openal
+            git clone --depth 1 -b v1.1.6 https://github.com/ptitSeb/gl4es.git deps/gl4es
+          } 2>&1 | tee logs/step-01-deps.log
 
       - name: Patch sources for Android
         run: |
-          cat > patch.py <<'PY'
-          import pathlib, re, shutil
+          set -uo pipefail
+          {
+            cat > patch.py <<'PY'
+            import pathlib, re, shutil
 
-          def edit(path, fn):
-              p = pathlib.Path(path)
-              old = p.read_text(errors='surrogateescape')
-              new = fn(old)
-              if new == old:
-                  raise SystemExit('PATCH FAILED: ' + path)
-              p.write_text(new, errors='surrogateescape')
+            def edit(path, fn):
+                p = pathlib.Path(path)
+                old = p.read_text(errors='surrogateescape')
+                new = fn(old)
+                if new == old:
+                    raise SystemExit('PATCH FAILED: ' + path)
+                p.write_text(new, errors='surrogateescape')
 
-          def sub(path, a, b):
-              edit(path, lambda s: s.replace(a, b))
+            def sub(path, a, b):
+                edit(path, lambda s: s.replace(a, b))
 
-          def prepend(path, text):
-              edit(path, lambda s: text + s)
+            def prepend(path, text):
+                edit(path, lambda s: text + s)
 
-          skip = 'if(ANDROID)\n    return()\nendif()\n'
-          for f in ['cmake/libraries/sdl.cmake', 'cmake/libraries/openal.cmake', 'cmake/launcher.cmake']:
-              prepend(f, skip)
+            skip = 'if(ANDROID)\n    return()\nendif()\n'
+            for f in ['cmake/libraries/sdl.cmake', 'cmake/libraries/openal.cmake', 'cmake/launcher.cmake']:
+                prepend(f, skip)
 
-          prepend('cmake/platforms/all.cmake', 'include(platforms/android)\n')
-          sub('cmake/platforms/unix.cmake', 'if(EMSCRIPTEN)', 'if(EMSCRIPTEN OR ANDROID)')
-          sub('CMakeLists.txt', 'set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)',
-              'set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)')
+            prepend('cmake/platforms/all.cmake', 'include(platforms/android)\n')
+            sub('cmake/platforms/unix.cmake', 'if(EMSCRIPTEN)', 'if(EMSCRIPTEN OR ANDROID)')
+            sub('CMakeLists.txt', 'set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)',
+                'set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)')
 
-          for f in pathlib.Path('cmake/compilers').glob('*.cmake'):
-              s = f.read_text()
-              f.write_text(s.replace('elseif (NOT APPLE)', 'elseif (NOT APPLE AND NOT ANDROID)'))
+            for f in pathlib.Path('cmake/compilers').glob('*.cmake'):
+                s = f.read_text()
+                f.write_text(s.replace('elseif (NOT APPLE)', 'elseif (NOT APPLE AND NOT ANDROID)'))
 
-          edit('cmake/client.cmake', lambda s: re.sub(
-              r'add_executable\(\s*\$\{CLIENT_BINARY\}([^)]*)\)',
-              lambda m: 'add_library(${CLIENT_BINARY} SHARED' + m.group(1) + ')\n'
-                        'set_target_properties(${CLIENT_BINARY} PROPERTIES PREFIX "lib" OUTPUT_NAME openmohaa)',
-              s))
+            edit('cmake/client.cmake', lambda s: re.sub(
+                r'add_executable\(\s*\$\{CLIENT_BINARY\}([^)]*)\)',
+                lambda m: 'add_library(${CLIENT_BINARY} SHARED' + m.group(1) + ')\n'
+                          'set_target_properties(${CLIENT_BINARY} PROPERTIES PREFIX "lib" OUTPUT_NAME openmohaa)',
+                s))
 
-          sub('code/gamespy/common/linux/gsThreadLinux.c',
-              'pthread_cancel(id.thread)', 'pthread_detach(id.thread)')
+            sub('code/gamespy/common/linux/gsThreadLinux.c',
+                'pthread_cancel(id.thread)', 'pthread_detach(id.thread)')
 
-          m = 'code/sys/new/sys_main_new.c'
-          sub(m, '"game" DLL_SUFFIX', '"libgame" DLL_SUFFIX')
-          sub(m, '"cgame" DLL_SUFFIX', '"libcgame" DLL_SUFFIX')
-          sub(m, 'Sys_LoadDll(gamename, qfalse)', 'Sys_LoadDll(gamename, qtrue)')
+            m = 'code/sys/new/sys_main_new.c'
+            sub(m, '"game" DLL_SUFFIX', '"libgame" DLL_SUFFIX')
+            sub(m, '"cgame" DLL_SUFFIX', '"libcgame" DLL_SUFFIX')
+            sub(m, 'Sys_LoadDll(gamename, qfalse)', 'Sys_LoadDll(gamename, qtrue)')
 
-          main = 'code/sys/sys_main.c'
-          prepend(main, '#ifdef __ANDROID__\n#include <unistd.h>\n#include <stdlib.h>\n#include <stdio.h>\n#endif\n')
-          anchor = 'Sys_SetDefaultInstallPath( DEFAULT_BASEDIR );'
-          sub(main, anchor, anchor + '''
-          #ifdef __ANDROID__
-          	{
-          		const char *dir = "/storage/emulated/0/openmohaa";
-          		setenv("HOME", dir, 1);
-          		chdir(dir);
-          		freopen("/storage/emulated/0/openmohaa/log.txt", "w", stderr);
-          		dup2(fileno(stderr), fileno(stdout));
-          		setvbuf(stderr, NULL, _IONBF, 0);
-          		Sys_SetBinaryPath(dir);
-          		Sys_SetDefaultInstallPath(dir);
-          	}
-          #endif''')
+            main = 'code/sys/sys_main.c'
+            prepend(main, '#ifdef __ANDROID__\n#include <unistd.h>\n#include <stdlib.h>\n#include <stdio.h>\n#endif\n')
+            anchor = 'Sys_SetDefaultInstallPath( DEFAULT_BASEDIR );'
+            sub(main, anchor, anchor + '''
+            #ifdef __ANDROID__
+            	{
+            		const char *dir = "/storage/emulated/0/openmohaa";
+            		setenv("HOME", dir, 1);
+            		chdir(dir);
+            		freopen("/storage/emulated/0/openmohaa/log.txt", "w", stderr);
+            		dup2(fileno(stderr), fileno(stdout));
+            		setvbuf(stderr, NULL, _IONBF, 0);
+            		Sys_SetBinaryPath(dir);
+            		Sys_SetDefaultInstallPath(dir);
+            	}
+            #endif''')
 
-          shutil.copy('android/sdl_glimp.c', 'code/sdl/sdl_glimp.c')
-          sub('code/sdl/sdl_glimp.c', 'SDL_GL_SwapWindow( SDL_window );',
-              'qglFlush(); SDL_GL_SwapWindow( SDL_window );')
-          PY
-          python3 patch.py
+            shutil.copy('android/sdl_glimp.c', 'code/sdl/sdl_glimp.c')
+            sub('code/sdl/sdl_glimp.c', 'SDL_GL_SwapWindow( SDL_window );',
+                'qglFlush(); SDL_GL_SwapWindow( SDL_window );')
+            PY
+            python3 patch.py
 
-          mkdir -p android/compat
-          cat > android/compat/execinfo.h <<'H'
-          #pragma once
-          static inline int backtrace(void **b, int n) { (void)b; (void)n; return 0; }
-          static inline char **backtrace_symbols(void *const *b, int n) { (void)b; (void)n; return 0; }
-          static inline void backtrace_symbols_fd(void *const *b, int n, int fd) { (void)b; (void)n; (void)fd; }
-          H
+            mkdir -p android/compat
+            cat > android/compat/execinfo.h <<'H'
+            #pragma once
+            static inline int backtrace(void **b, int n) { (void)b; (void)n; return 0; }
+            static inline char **backtrace_symbols(void *const *b, int n) { (void)b; (void)n; return 0; }
+            static inline void backtrace_symbols_fd(void *const *b, int n, int fd) { (void)b; (void)n; (void)fd; }
+            H
 
-          cat > cmake/platforms/android.cmake <<'CM'
-          if(NOT ANDROID)
-              return()
-          endif()
-          include_directories(BEFORE ${CMAKE_SOURCE_DIR}/android/compat)
-          set(USE_RENDERER_DLOPEN OFF CACHE BOOL "" FORCE)
-          set(USE_OPENAL_DLOPEN OFF CACHE BOOL "" FORCE)
+            cat > cmake/platforms/android.cmake <<'CM'
+            if(NOT ANDROID)
+                return()
+            endif()
+            include_directories(BEFORE ${CMAKE_SOURCE_DIR}/android/compat)
+            set(USE_RENDERER_DLOPEN OFF CACHE BOOL "" FORCE)
+            set(USE_OPENAL_DLOPEN OFF CACHE BOOL "" FORCE)
 
-          set(SDL_SHARED ON CACHE BOOL "" FORCE)
-          set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-          set(SDL_TEST OFF CACHE BOOL "" FORCE)
-          add_subdirectory(${CMAKE_SOURCE_DIR}/deps/SDL deps-sdl)
-          set_target_properties(SDL2 PROPERTIES PREFIX "lib")
+            set(SDL_SHARED ON CACHE BOOL "" FORCE)
+            set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+            set(SDL_TEST OFF CACHE BOOL "" FORCE)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/deps/SDL deps-sdl)
+            set_target_properties(SDL2 PROPERTIES PREFIX "lib")
 
-          set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
-          set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
-          add_subdirectory(${CMAKE_SOURCE_DIR}/deps/openal deps-openal)
-          set_target_properties(OpenAL PROPERTIES PREFIX "lib")
+            set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/deps/openal deps-openal)
+            set_target_properties(OpenAL PROPERTIES PREFIX "lib")
 
-          set(NOX11 ON CACHE BOOL "" FORCE)
-          set(GBM OFF CACHE BOOL "" FORCE)
-          set(STATICLIB OFF CACHE BOOL "" FORCE)
-          add_subdirectory(${CMAKE_SOURCE_DIR}/deps/gl4es deps-gl4es)
-          foreach(d ${CMAKE_SOURCE_DIR}/deps/gl4es ${CMAKE_SOURCE_DIR}/deps/gl4es/src)
-              set_property(DIRECTORY ${d} PROPERTY COMPILE_DEFINITIONS
-                  BCMHOST NOX11 NO_GBM DEFAULT_ES=2 NO_INIT_CONSTRUCTOR)
-          endforeach()
-          target_compile_options(GL PRIVATE -fcommon -w)
-          target_link_libraries(GL PRIVATE EGL GLESv3 dl log)
-          set_target_properties(GL PROPERTIES OUTPUT_NAME gl4es PREFIX "lib" SUFFIX ".so"
-              LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gl4es)
+            set(NOX11 ON CACHE BOOL "" FORCE)
+            set(GBM OFF CACHE BOOL "" FORCE)
+            set(STATICLIB OFF CACHE BOOL "" FORCE)
+            add_subdirectory(${CMAKE_SOURCE_DIR}/deps/gl4es deps-gl4es)
+            foreach(d ${CMAKE_SOURCE_DIR}/deps/gl4es ${CMAKE_SOURCE_DIR}/deps/gl4es/src)
+                set_property(DIRECTORY ${d} PROPERTY COMPILE_DEFINITIONS
+                    BCMHOST NOX11 NO_GBM DEFAULT_ES=2 NO_INIT_CONSTRUCTOR)
+            endforeach()
+            target_compile_options(GL PRIVATE -fcommon -w)
+            target_link_libraries(GL PRIVATE EGL GLESv3 dl log)
+            set_target_properties(GL PROPERTIES OUTPUT_NAME gl4es PREFIX "lib" SUFFIX ".so"
+                LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/gl4es)
 
-          list(APPEND COMMON_LIBRARIES log)
-          list(APPEND CLIENT_DEFINITIONS USE_OPENAL)
-          list(APPEND CLIENT_LIBRARIES SDL2::SDL2 OpenAL::OpenAL EGL)
-          list(APPEND RENDERER_LIBRARIES SDL2::SDL2 GL EGL)
-          list(APPEND RENDERER_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/deps/gl4es/include)
-          list(APPEND RENDERER_DEFINITIONS USE_GL4ES)
-          CM
+            list(APPEND COMMON_LIBRARIES log)
+            list(APPEND CLIENT_DEFINITIONS USE_OPENAL)
+            list(APPEND CLIENT_LIBRARIES SDL2::SDL2 OpenAL::OpenAL EGL)
+            list(APPEND RENDERER_LIBRARIES SDL2::SDL2 GL EGL)
+            list(APPEND RENDERER_INCLUDE_DIRS ${CMAKE_SOURCE_DIR}/deps/gl4es/include)
+            list(APPEND RENDERER_DEFINITIONS USE_GL4ES)
+            CM
+          } 2>&1 | tee logs/step-02-patch.log
 
       - name: Build native libraries
         run: |
-          set -o pipefail
-          NDK=$ANDROID_HOME/ndk/26.3.11579264
-          cmake -B build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DBUILD_SERVER=OFF -DBUILD_TESTING=OFF -DBUILD_GAME_QVMS=OFF \
-            -DBUILD_RENDERER_GL2=OFF -DUSE_HTTP=OFF 2>&1 | tee build.log
-          cmake --build build -- -k 0 2>&1 | tee -a build.log
+          set -uo pipefail
+          {
+            NDK=$ANDROID_HOME/ndk/26.3.11579264
+            cmake -B build -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_shared \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DBUILD_SERVER=OFF -DBUILD_TESTING=OFF -DBUILD_GAME_QVMS=OFF \
+              -DBUILD_RENDERER_GL2=OFF -DUSE_HTTP=OFF
+            cmake --build build -- -k 0
 
-          LIBS=android/app/src/main/jniLibs/arm64-v8a
-          mkdir -p $LIBS
-          for n in openmohaa SDL2 openal gl4es; do
-            cp "$(find build -name lib$n.so | head -1)" $LIBS/
-          done
-          for n in cgame game; do
-            f=$(find build -name "$n*.so" | head -1)
-            cp "$f" $LIBS/lib$n.so
-          done
-          cp $NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so $LIBS/
+            LIBS=android/app/src/main/jniLibs/arm64-v8a
+            mkdir -p "$LIBS"
+            for n in openmohaa SDL2 openal gl4es; do
+              src=$(find build -name "lib$n.so" | head -1)
+              echo "Copying $n: $src"
+              cp "$src" "$LIBS/"
+            done
+            for n in cgame game; do
+              f=$(find build -name "$n*.so" | head -1)
+              echo "Copying $n: $f"
+              cp "$f" "$LIBS/lib$n.so"
+            done
+            cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$LIBS/"
+          } 2>&1 | tee logs/step-03-native.log
 
       - name: Create app and touch controls
         run: |
-          cd android
-          P=app/src/main/java/org/openmoh/touch
-          mkdir -p $P
-          cp -r ../deps/SDL/android-project/app/src/main/java/org/libsdl app/src/main/java/org/
+          set -uo pipefail
+          {
+            cd android
+            P=app/src/main/java/org/openmoh/touch
+            mkdir -p "$P"
+            cp -r ../deps/SDL/android-project/app/src/main/java/org/libsdl app/src/main/java/org/
 
-          cat > settings.gradle <<'G'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
-          include ':app'
-          G
-          echo "plugins { id 'com.android.application' version '8.5.2' apply false }" > build.gradle
-          cat > app/build.gradle <<'G'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'org.openmoh.touch'
-              compileSdk 34
-              defaultConfig {
-                  applicationId 'org.openmoh.touch'
-                  minSdk 29
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
-              }
-              packaging { jniLibs { useLegacyPackaging true } }
-          }
-          G
+            cat > settings.gradle <<'G'
+            pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+            dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+            include ':app'
+            G
+            echo "plugins { id 'com.android.application' version '8.5.2' apply false }" > build.gradle
+            cat > app/build.gradle <<'G'
+            plugins { id 'com.android.application' }
+            android {
+                namespace 'org.openmoh.touch'
+                compileSdk 34
+                defaultConfig {
+                    applicationId 'org.openmoh.touch'
+                    minSdk 29
+                    targetSdk 34
+                    versionCode 1
+                    versionName '1.0'
+                }
+                packaging { jniLibs { useLegacyPackaging true } }
+            }
+            G
 
-          cat > app/src/main/AndroidManifest.xml <<'X'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
-              <application android:label="OpenMoHAA" android:hasCode="true"
-                  android:requestLegacyExternalStorage="true"
-                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
-                  <activity android:name=".GameActivity" android:exported="true"
-                      android:screenOrientation="sensorLandscape" android:launchMode="singleInstance"
-                      android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
-                  </activity>
-              </application>
-          </manifest>
-          X
+            cat > app/src/main/AndroidManifest.xml <<'X'
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+                <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+                <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+                <application android:label="OpenMoHAA" android:hasCode="true"
+                    android:requestLegacyExternalStorage="true"
+                    android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                    <activity android:name=".GameActivity" android:exported="true"
+                        android:screenOrientation="sensorLandscape" android:launchMode="singleInstance"
+                        android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN"/>
+                            <category android:name="android.intent.category.LAUNCHER"/>
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+            X
 
-          cat > $P/GameActivity.java <<'J'
-          package org.openmoh.touch;
+            cat > "$P/GameActivity.java" <<'J'
+            package org.openmoh.touch;
 
-          import android.content.Intent;
-          import android.net.Uri;
-          import android.os.*;
-          import android.provider.Settings;
-          import android.view.*;
-          import android.widget.*;
-          import java.io.*;
-          import org.libsdl.app.SDLActivity;
+            import android.content.Intent;
+            import android.net.Uri;
+            import android.os.*;
+            import android.provider.Settings;
+            import android.view.*;
+            import android.widget.*;
+            import java.io.*;
+            import org.libsdl.app.SDLActivity;
 
-          public class GameActivity extends SDLActivity {
-              static final String DIR = "/storage/emulated/0/openmohaa";
-              private int mouse = 0;
+            public class GameActivity extends SDLActivity {
+                static final String DIR = "/storage/emulated/0/openmohaa";
+                private int mouse = 0;
 
-              @Override protected String[] getLibraries() {
-                  return new String[]{"c++_shared", "SDL2", "openal", "gl4es", "openmohaa"};
-              }
+                @Override protected String[] getLibraries() {
+                    return new String[]{"c++_shared", "SDL2", "openal", "gl4es", "openmohaa"};
+                }
 
-              @Override protected String[] getArguments() {
-                  return new String[]{"+set", "fs_basepath", DIR, "+set", "fs_homepath", DIR,
-                      "+set", "fs_homedatapath", DIR, "+set", "fs_homestatepath", DIR,
-                      "+set", "r_mode", "-2", "+set", "r_fullscreen", "1", "+set", "net_enabled", "0"};
-              }
+                @Override protected String[] getArguments() {
+                    return new String[]{"+set", "fs_basepath", DIR, "+set", "fs_homepath", DIR,
+                        "+set", "fs_homedatapath", DIR, "+set", "fs_homestatepath", DIR,
+                        "+set", "r_mode", "-2", "+set", "r_fullscreen", "1", "+set", "net_enabled", "0"};
+                }
 
-              @Override protected void onCreate(Bundle state) {
-                  if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-                      startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                          Uri.parse("package:" + getPackageName())));
-                      Toast.makeText(this, "Allow file access, then open the game again", Toast.LENGTH_LONG).show();
-                      super.onCreate(state);
-                      finish();
-                      return;
-                  }
-                  if (Build.VERSION.SDK_INT < 30)
-                      requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"}, 1);
-                  writeBinds();
-                  super.onCreate(state);
-                  addControls();
-              }
+                @Override protected void onCreate(Bundle state) {
+                    if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:" + getPackageName())));
+                        Toast.makeText(this, "Allow file access, then open the game again", Toast.LENGTH_LONG).show();
+                        super.onCreate(state);
+                        finish();
+                        return;
+                    }
+                    if (Build.VERSION.SDK_INT < 30)
+                        requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"}, 1);
+                    writeBinds();
+                    super.onCreate(state);
+                    addControls();
+                }
 
-              private void writeBinds() {
-                  File f = new File(DIR, "main/autoexec.cfg");
-                  f.getParentFile().mkdirs();
-                  if (f.exists()) return;
-                  String[][] b = {{"w","+forward"},{"s","+back"},{"a","+moveleft"},{"d","+moveright"},
-                      {"SPACE","+moveup"},{"c","+movedown"},{"r","reload"},{"e","+use"},{"q","weapnext"},
-                      {"MOUSE1","+attackprimary"},{"MOUSE2","+attacksecondary"}};
-                  try (PrintWriter w = new PrintWriter(f)) {
-                      for (String[] x : b) w.println("bind " + x[0] + " \"" + x[1] + "\"");
-                  } catch (IOException ignored) {}
-              }
+                private void writeBinds() {
+                    File f = new File(DIR, "main/autoexec.cfg");
+                    f.getParentFile().mkdirs();
+                    if (f.exists()) return;
+                    String[][] b = {{"w","+forward"},{"s","+back"},{"a","+moveleft"},{"d","+moveright"},
+                        {"SPACE","+moveup"},{"c","+movedown"},{"r","reload"},{"e","+use"},{"q","weapnext"},
+                        {"MOUSE1","+attackprimary"},{"MOUSE2","+attacksecondary"}};
+                    try (PrintWriter w = new PrintWriter(f)) {
+                        for (String[] x : b) w.println("bind " + x[0] + " \"" + x[1] + "\"");
+                    } catch (IOException ignored) {}
+                }
 
-              private void addControls() {
-                  FrameLayout root = new FrameLayout(this);
+                private void addControls() {
+                    FrameLayout root = new FrameLayout(this);
 
-                  // right half: drag to look / move the menu cursor
-                  View look = new View(this);
-                  final float[] last = new float[2];
-                  look.setOnTouchListener((v, e) -> {
-                      if (e.getActionMasked() == MotionEvent.ACTION_MOVE)
-                          SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_MOVE,
-                              e.getX() - last[0], e.getY() - last[1], true);
-                      last[0] = e.getX();
-                      last[1] = e.getY();
-                      return true;
-                  });
-                  int w = getResources().getDisplayMetrics().widthPixels;
-                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w * 3 / 5, -1, Gravity.RIGHT);
-                  root.addView(look, lp);
+                    View look = new View(this);
+                    final float[] last = new float[2];
+                    look.setOnTouchListener((v, e) -> {
+                        if (e.getActionMasked() == MotionEvent.ACTION_MOVE)
+                            SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_MOVE,
+                                e.getX() - last[0], e.getY() - last[1], true);
+                        last[0] = e.getX();
+                        last[1] = e.getY();
+                        return true;
+                    });
+                    int w = getResources().getDisplayMetrics().widthPixels;
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w * 3 / 5, -1, Gravity.RIGHT);
+                    root.addView(look, lp);
 
-                  key(root, "▲", KeyEvent.KEYCODE_W, Gravity.LEFT | Gravity.BOTTOM, 90, 150);
-                  key(root, "▼", KeyEvent.KEYCODE_S, Gravity.LEFT | Gravity.BOTTOM, 90, 20);
-                  key(root, "◀", KeyEvent.KEYCODE_A, Gravity.LEFT | Gravity.BOTTOM, 20, 85);
-                  key(root, "▶", KeyEvent.KEYCODE_D, Gravity.LEFT | Gravity.BOTTOM, 160, 85);
+                    key(root, "▲", KeyEvent.KEYCODE_W, Gravity.LEFT | Gravity.BOTTOM, 90, 150);
+                    key(root, "▼", KeyEvent.KEYCODE_S, Gravity.LEFT | Gravity.BOTTOM, 90, 20);
+                    key(root, "◀", KeyEvent.KEYCODE_A, Gravity.LEFT | Gravity.BOTTOM, 20, 85);
+                    key(root, "▶", KeyEvent.KEYCODE_D, Gravity.LEFT | Gravity.BOTTOM, 160, 85);
 
-                  click(root, "FIRE", MotionEvent.BUTTON_PRIMARY, Gravity.RIGHT | Gravity.BOTTOM, 30, 90);
-                  click(root, "AIM", MotionEvent.BUTTON_SECONDARY, Gravity.RIGHT | Gravity.BOTTOM, 110, 150);
-                  key(root, "JUMP", KeyEvent.KEYCODE_SPACE, Gravity.RIGHT | Gravity.BOTTOM, 110, 20);
-                  key(root, "DUCK", KeyEvent.KEYCODE_C, Gravity.RIGHT | Gravity.BOTTOM, 190, 20);
-                  key(root, "RELOAD", KeyEvent.KEYCODE_R, Gravity.RIGHT | Gravity.BOTTOM, 190, 90);
-                  key(root, "USE", KeyEvent.KEYCODE_E, Gravity.RIGHT | Gravity.TOP, 30, 80);
-                  key(root, "WEAPON", KeyEvent.KEYCODE_Q, Gravity.RIGHT | Gravity.TOP, 110, 80);
-                  key(root, "ESC", KeyEvent.KEYCODE_ESCAPE, Gravity.LEFT | Gravity.TOP, 20, 10);
-                  key(root, "ENTER", KeyEvent.KEYCODE_ENTER, Gravity.LEFT | Gravity.TOP, 90, 10);
+                    click(root, "FIRE", MotionEvent.BUTTON_PRIMARY, Gravity.RIGHT | Gravity.BOTTOM, 30, 90);
+                    click(root, "AIM", MotionEvent.BUTTON_SECONDARY, Gravity.RIGHT | Gravity.BOTTOM, 110, 150);
+                    key(root, "JUMP", KeyEvent.KEYCODE_SPACE, Gravity.RIGHT | Gravity.BOTTOM, 110, 20);
+                    key(root, "DUCK", KeyEvent.KEYCODE_C, Gravity.RIGHT | Gravity.BOTTOM, 190, 20);
+                    key(root, "RELOAD", KeyEvent.KEYCODE_R, Gravity.RIGHT | Gravity.BOTTOM, 190, 90);
+                    key(root, "USE", KeyEvent.KEYCODE_E, Gravity.RIGHT | Gravity.TOP, 30, 80);
+                    key(root, "WEAPON", KeyEvent.KEYCODE_Q, Gravity.RIGHT | Gravity.TOP, 110, 80);
+                    key(root, "ESC", KeyEvent.KEYCODE_ESCAPE, Gravity.LEFT | Gravity.TOP, 20, 10);
+                    key(root, "ENTER", KeyEvent.KEYCODE_ENTER, Gravity.LEFT | Gravity.TOP, 90, 10);
 
-                  addContentView(root, new ViewGroup.LayoutParams(-1, -1));
-              }
+                    addContentView(root, new ViewGroup.LayoutParams(-1, -1));
+                }
 
-              private Button button(FrameLayout root, String text, int gravity, int x, int y) {
-                  float d = getResources().getDisplayMetrics().density;
-                  Button b = new Button(this);
-                  b.setText(text);
-                  b.setTextSize(11);
-                  b.setAlpha(0.45f);
-                  b.setPadding(0, 0, 0, 0);
-                  FrameLayout.LayoutParams p = new FrameLayout.LayoutParams((int)(68 * d), (int)(60 * d), gravity);
-                  int mx = (int)(x * d), my = (int)(y * d);
-                  p.setMargins(mx, my, mx, my);
-                  root.addView(b, p);
-                  return b;
-              }
+                private Button button(FrameLayout root, String text, int gravity, int x, int y) {
+                    float d = getResources().getDisplayMetrics().density;
+                    Button b = new Button(this);
+                    b.setText(text);
+                    b.setTextSize(11);
+                    b.setAlpha(0.45f);
+                    b.setPadding(0, 0, 0, 0);
+                    FrameLayout.LayoutParams p = new FrameLayout.LayoutParams((int)(68 * d), (int)(60 * d), gravity);
+                    int mx = (int)(x * d), my = (int)(y * d);
+                    p.setMargins(mx, my, mx, my);
+                    root.addView(b, p);
+                    return b;
+                }
 
-              private void key(FrameLayout root, String text, int code, int gravity, int x, int y) {
-                  button(root, text, gravity, x, y).setOnTouchListener((v, e) -> {
-                      int a = e.getActionMasked();
-                      if (a == MotionEvent.ACTION_DOWN) SDLActivity.onNativeKeyDown(code);
-                      if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) SDLActivity.onNativeKeyUp(code);
-                      return true;
-                  });
-              }
+                private void key(FrameLayout root, String text, int code, int gravity, int x, int y) {
+                    button(root, text, gravity, x, y).setOnTouchListener((v, e) -> {
+                        int a = e.getActionMasked();
+                        if (a == MotionEvent.ACTION_DOWN) SDLActivity.onNativeKeyDown(code);
+                        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) SDLActivity.onNativeKeyUp(code);
+                        return true;
+                    });
+                }
 
-              private void click(FrameLayout root, String text, int bit, int gravity, int x, int y) {
-                  final float[] last = new float[2];
-                  button(root, text, gravity, x, y).setOnTouchListener((v, e) -> {
-                      int a = e.getActionMasked();
-                      if (a == MotionEvent.ACTION_DOWN) {
-                          mouse |= bit;
-                          SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_DOWN, 0, 0, true);
-                      } else if (a == MotionEvent.ACTION_MOVE) {
-                          // drag on the button to aim while firing
-                          SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_MOVE,
-                              e.getX() - last[0], e.getY() - last[1], true);
-                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-                          mouse &= ~bit;
-                          SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_UP, 0, 0, true);
-                      }
-                      last[0] = e.getX();
-                      last[1] = e.getY();
-                      return true;
-                  });
-              }
-          }
-          J
-          gradle assembleDebug
+                private void click(FrameLayout root, String text, int bit, int gravity, int x, int y) {
+                    final float[] last = new float[2];
+                    button(root, text, gravity, x, y).setOnTouchListener((v, e) -> {
+                        int a = e.getActionMasked();
+                        if (a == MotionEvent.ACTION_DOWN) {
+                            mouse |= bit;
+                            SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_DOWN, 0, 0, true);
+                        } else if (a == MotionEvent.ACTION_MOVE) {
+                            SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_MOVE,
+                                e.getX() - last[0], e.getY() - last[1], true);
+                        } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                            mouse &= ~bit;
+                            SDLActivity.onNativeMouse(mouse, MotionEvent.ACTION_UP, 0, 0, true);
+                        }
+                        last[0] = e.getX();
+                        last[1] = e.getY();
+                        return true;
+                    });
+                }
+            }
+            J
+            gradle assembleDebug --stacktrace
+          } 2>&1 | tee ../logs/step-04-gradle.log
 
-      - uses: actions/upload-artifact@v4
+      - name: Extract fatal errors report
+        if: always()
+        run: |
+          cat logs/step-01-deps.log logs/step-02-patch.log logs/step-03-native.log logs/step-04-gradle.log > full-build.log
+
+          {
+            echo "=== FATAL ERRORS REPORT ==="
+            echo "Generated (UTC): $(date -u)"
+            echo "Repository: ${GITHUB_REPOSITORY:-unknown} | SHA: ${GITHUB_SHA:-unknown}"
+            echo ""
+
+            PATTERN='(fatal error:|error:|FAILED:|ninja: build stopped|CMake Error|PATCH FAILED|Exception in thread|Execution failed|Could not resolve|No such file or directory|undefined reference|collect2: error|clang\+\+: error|ld\.lld: error)'
+            MATCHES=$(grep -inE "$PATTERN" full-build.log | head -n 300 || true)
+
+            if [ -n "$MATCHES" ]; then
+              echo "--- Matched Fatal Lines (up to 300) ---"
+              echo "$MATCHES"
+            else
+              echo "No standard error pattern matched. Showing last 120 lines of full-build.log:"
+              tail -n 120 full-build.log
+            fi
+
+            echo ""
+            echo "=== TAIL OF LAST LOGS (LAST 60 LINES EACH) ==="
+            for f in logs/*.log; do
+              echo "--- $f ---"
+              tail -n 60 "$f"
+            done
+          } > fatal-errors.txt
+
+          cat fatal-errors.txt
+
+      - name: Upload fatal errors report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-error-report
+          path: |
+            fatal-errors.txt
+            full-build.log
+          if-no-files-found: warn
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
         with:
           name: openmohaa-arm64
           path: android/app/build/outputs/apk/debug/app-debug.apk
-
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: build-log
-          path: build.log
