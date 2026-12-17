@@ -35,11 +35,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../sys/sys_local.h"
 #include "sdl_icon.h"
 
-#ifdef USE_GL4ES
-#include <dlfcn.h>
-#include <EGL/egl.h>
-#endif
-
 typedef enum
 {
 	RSERR_OK,
@@ -257,137 +252,6 @@ static void APIENTRY GLimp_GLES_PolygonMode( GLenum face, GLenum mode ) {
 	// unsupported
 }
 
-#ifdef USE_GL4ES
-/*
-===============
-GLimp_GL4ES_GetProcAddress
-
-The fixed function renderer's entry points have to come from gl4es and from
-nowhere else.
-
-SDL cannot be asked for them. On EGL 1.5 - which the Quest is -
-SDL_EGL_GetProcAddress tries eglGetProcAddress before it tries the library it
-loaded, and the driver answers for every name OpenGL 1.x and ES have in common:
-glEnable, glBindTexture, glDrawArrays, glTexImage2D and eighty more. Only the
-names that exist nowhere but desktop GL - glBegin, glMatrixMode - would reach
-gl4es. That split is worse than either half on its own, because gl4es batches
-geometry and tracks the matrix stack against calls the driver would then never
-be told about.
-
-So resolve against the gl4es handle directly. It is already in the process, in
-DT_NEEDED, so this dlopen only takes a reference to it.
-===============
-*/
-static void *GLimp_GL4ES_GetProcAddress( const char *name ) {
-	static void *gl4es = NULL;
-
-	if ( !gl4es ) {
-		gl4es = dlopen( "libgl4es.so", RTLD_NOW | RTLD_LOCAL );
-
-		if ( !gl4es ) {
-			Com_Error( ERR_FATAL, "Could not open libgl4es.so: %s", dlerror() );
-		}
-
-		// NO_INIT_CONSTRUCTOR is set, so gl4es does not attach itself to the
-		// context behind our back; it is told to, once the context is current.
-		void ( *initialize_gl4es )( void ) = dlsym( gl4es, "initialize_gl4es" );
-
-		if ( !initialize_gl4es ) {
-			Com_Error( ERR_FATAL, "libgl4es.so has no initialize_gl4es" );
-		}
-
-		initialize_gl4es();
-	}
-
-	return dlsym( gl4es, name );
-}
-
-/*
-===============
-GLimp_ExtensionSupported
-
-And the extension *string* has to come from gl4es too. SDL_GL_ExtensionSupported
-resolves glGetString through SDL, so it reads the driver's list - which is the
-ES one, and names none of the desktop extensions the renderer asks after. Left
-to SDL, GL_ARB_multitexture reads as absent and the renderer quietly drops to a
-single texture unit.
-
-qglGetString is gl4es's by this point; GLimp_GetProcAddresses has already run.
-===============
-*/
-static qboolean GLimp_ExtensionSupported( const char *extension ) {
-	const char *extensions = (const char *)qglGetString( GL_EXTENSIONS );
-	const char *p;
-	size_t len = strlen( extension );
-
-	if ( !extensions ) {
-		return qfalse;
-	}
-
-	// Whole tokens only, or GL_EXT_texture_compression_s3tc would answer for a
-	// query about GL_EXT_texture_compression.
-	for ( p = extensions; ( p = strstr( p, extension ) ) != NULL; p += len ) {
-		if ( ( p == extensions || p[-1] == ' ' ) && ( p[len] == ' ' || p[len] == '\0' ) ) {
-			return qtrue;
-		}
-	}
-
-	return qfalse;
-}
-#else
-#define GLimp_ExtensionSupported( name ) SDL_GL_ExtensionSupported( name )
-#endif
-
-/*
-===============
-GLimp_GetProcAddress
-
-The renderer's one way of asking for a GL entry point, so that everything it
-calls comes from the same implementation. Everything above resolves through
-this, and so does anything a renderer needs to load for itself - renderergl1
-has no extension probe of its own and asks for the framebuffer entry points
-here.
-===============
-*/
-void *GLimp_GetProcAddress( const char *name ) {
-#ifdef USE_GL4ES
-	return GLimp_GL4ES_GetProcAddress( name );
-#else
-	return SDL_GL_GetProcAddress( name );
-#endif
-}
-
-/*
-===============
-GLimp_MakeCurrent
-
-Bind the window's GL context to the calling thread again.
-
-The VR layer hands the OpenXR session the EGL context the engine is already
-using, so it needs one to be current at the moment it asks. Whether it is
-depends on what SDL and the platform have done with the window since - a hidden
-window on Android has no surface to be current against yet, and being current
-is per thread in any case. Rather than assume, the session asks for it.
-
-Returns false if there is no context to bind, which is a different thing from
-failing to bind one.
-===============
-*/
-qboolean GLimp_MakeCurrent( void ) {
-	if ( !SDL_window || !SDL_glContext ) {
-		ri.Printf( PRINT_ALL, "GLimp_MakeCurrent: no window (%p) or context (%p)\n",
-			(void *)SDL_window, (void *)SDL_glContext );
-		return qfalse;
-	}
-
-	if ( SDL_GL_MakeCurrent( SDL_window, SDL_glContext ) < 0 ) {
-		ri.Printf( PRINT_ALL, "SDL_GL_MakeCurrent failed: %s\n", SDL_GetError() );
-		return qfalse;
-	}
-
-	return qtrue;
-}
-
 /*
 ===============
 GLimp_GetProcAddresses
@@ -395,96 +259,12 @@ GLimp_GetProcAddresses
 Get addresses for OpenGL functions.
 ===============
 */
-
-#ifdef USE_GL4ES
-/*
-===============
-GLimp_BindContextToPbuffer
-
-Give the GL context something to be current against, before anything asks it a
-question.
-
-SDL binds the context to the window's EGL surface, and in a headset no such
-surface ever arrives - so SDL_EGL_MakeCurrent unbinds everything and returns
-success, leaving SDL certain a context is current while EGL reports none.
-
-That was already known; what was missed is how early it matters. gl4es
-initialises on the first proc address request, which is the next thing that
-happens after the context is created. With nothing current, its hardware
-detection and its shader pipeline are set up against no GL at all. The result
-is not a failure anyone sees: clears go straight through to the driver and work
-perfectly, while every piece of geometry gl4es is asked to draw disappears in
-silence, no error raised.
-
-A 16x16 pbuffer is enough to be current against, which is what RTCWQuest uses
-(TBXR_Common.c, egl->TinySurface). The VR layer does the same thing later for
-the OpenXR session; this is the same fix moved to where it has to happen first.
-===============
-*/
-static void GLimp_BindContextToPbuffer( void )
-{
-	static const EGLint pbufferAttribs[] = { EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE };
-	EGLDisplay display;
-	EGLContext context;
-	EGLConfig  config = NULL;
-	EGLint     configId = 0, numConfigs = 0;
-	EGLint     configAttribs[3] = { EGL_CONFIG_ID, 0, EGL_NONE };
-	EGLSurface pbuffer;
-
-	if ( eglGetCurrentContext() != EGL_NO_CONTEXT ) {
-		return;
-	}
-
-	display = eglGetDisplay( EGL_DEFAULT_DISPLAY );
-	context = (EGLContext)SDL_glContext;
-
-	if ( display == EGL_NO_DISPLAY || !context ) {
-		ri.Printf( PRINT_ALL, "gl4es: no EGL context to bind; geometry will not draw\n" );
-		return;
-	}
-
-	eglQueryContext( display, context, EGL_CONFIG_ID, &configId );
-	configAttribs[1] = configId;
-
-	if ( !eglChooseConfig( display, configAttribs, &config, 1, &numConfigs ) || numConfigs < 1 ) {
-		ri.Printf( PRINT_ALL, "gl4es: could not recover EGLConfig %d\n", configId );
-		return;
-	}
-
-	pbuffer = eglCreatePbufferSurface( display, config, pbufferAttribs );
-
-	if ( pbuffer == EGL_NO_SURFACE ) {
-		ri.Printf( PRINT_ALL, "gl4es: could not create the pbuffer (0x%x)\n", eglGetError() );
-		return;
-	}
-
-	if ( !eglMakeCurrent( display, pbuffer, pbuffer, context ) ) {
-		ri.Printf( PRINT_ALL, "gl4es: eglMakeCurrent on the pbuffer failed (0x%x)\n", eglGetError() );
-		return;
-	}
-
-	ri.Printf( PRINT_ALL, "gl4es: context bound to a 16x16 pbuffer before init\n" );
-}
-#endif
-
-#ifdef USE_GL4ES
-static const qboolean usingGL4ES = qtrue;
-#else
-static const qboolean usingGL4ES = qfalse;
-#endif
-
 static qboolean GLimp_GetProcAddresses( qboolean fixedFunction ) {
 	qboolean success = qtrue;
 	const char *version;
 
 #ifdef __SDL_NOGETPROCADDR__
 #define GLE( ret, name, ... ) qgl##name = gl#name;
-#elif defined( USE_GL4ES )
-#define GLE( ret, name, ... ) qgl##name = (name##proc *) GLimp_GL4ES_GetProcAddress("gl" #name); \
-	if ( qgl##name == NULL ) { \
-		ri.Printf( PRINT_ALL, "ERROR: Missing OpenGL function %s\n", "gl" #name ); \
-		success = qfalse; \
-	}
 #else
 #define GLE( ret, name, ... ) qgl##name = (name##proc *) SDL_GL_GetProcAddress("gl" #name); \
 	if ( qgl##name == NULL ) { \
@@ -540,22 +320,6 @@ static qboolean GLimp_GetProcAddresses( qboolean fixedFunction ) {
 		if ( QGL_VERSION_ATLEAST( 1, 3 ) ) {
 			QGL_1_3_PROCS;
 		}
-
-#ifdef USE_GL4ES
-		// gl4es reports a desktop version, so this takes the desktop branch
-		// above and picks up the real glDrawBuffer and glPolygonMode. Neither
-		// means anything underneath, where the context is OpenGL ES - which is
-		// why the ES branch below stubs exactly these two out.
-		//
-		// glDrawBuffer is the one that matters. The back end names GL_BACK once
-		// a frame in RB_DrawBuffer, and GL_BACK is not a buffer a framebuffer
-		// object has; asking for it while an eye or the panel is bound leaves
-		// the draw buffer in a state where everything afterwards is discarded.
-		// Correct geometry, correct matrices, no error on the draw itself, and
-		// nothing written anywhere - which is precisely what was happening.
-		qglDrawBuffer = GLimp_GLES_DrawBuffer;
-		qglPolygonMode = GLimp_GLES_PolygonMode;
-#endif
 	} else {
 		if ( QGL_VERSION_ATLEAST( 2, 0 ) ) {
 			QGL_1_1_PROCS;
@@ -785,14 +549,13 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 		                 ( r_preferOpenGLES->integer == -1 && profileMask == SDL_GL_CONTEXT_PROFILE_ES ) );
 
 		if ( preferOpenGLES ) {
-			// ES 3 has to be asked for by name. WebGL 2.0 isn't fully backward
-			// compatible, and EGL hands back a real ES 2.0 context when that is
-			// what was requested - so asking for 2.0 first would settle for it
-			// even where 3 is available.
+#ifdef __EMSCRIPTEN__
+			// WebGL 2.0 isn't fully backward compatible so you have to ask for it specifically
 			contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
 			contexts[numContexts].majorVersion = 3;
 			contexts[numContexts].minorVersion = 0;
 			numContexts++;
+#endif
 
 			contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
 			contexts[numContexts].majorVersion = 2;
@@ -811,10 +574,12 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 		numContexts++;
 
 		if ( !preferOpenGLES ) {
+#ifdef __EMSCRIPTEN__
 			contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
 			contexts[numContexts].majorVersion = 3;
 			contexts[numContexts].minorVersion = 0;
 			numContexts++;
+#endif
 
 			contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
 			contexts[numContexts].majorVersion = 2;
@@ -822,37 +587,10 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 			numContexts++;
 		}
 	} else {
-#ifdef USE_GL4ES
-		// The fixed function renderer asks for a fixed function context, and on
-		// this platform there is no such thing - the request fails at
-		// SDL_CreateWindow with "Couldn't get a visual" and takes the renderer
-		// down with it.
-		//
-		// gl4es is what makes the request answerable, and it wants the opposite
-		// of what the renderer thinks it is getting: it presents desktop GL 1.x
-		// upwards while running on OpenGL ES underneath. So ask for ES here.
-		// The renderer is never told - it reads its version through gl4es, which
-		// reports desktop GL, and GLimp_GetProcAddresses takes the desktop
-		// fixed function branch on the strength of it.
-		//
-		// ES 3 first and by name, for the reason given above: EGL hands back a
-		// real ES 2.0 context when 2.0 is what was asked for, so asking for it
-		// first would settle for it even where 3 is available.
-		contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
-		contexts[numContexts].majorVersion = 3;
-		contexts[numContexts].minorVersion = 0;
-		numContexts++;
-
-		contexts[numContexts].profileMask = SDL_GL_CONTEXT_PROFILE_ES;
-		contexts[numContexts].majorVersion = 2;
-		contexts[numContexts].minorVersion = 0;
-		numContexts++;
-#else
 		contexts[numContexts].profileMask = 0;
 		contexts[numContexts].majorVersion = 1;
 		contexts[numContexts].minorVersion = 1;
 		numContexts++;
-#endif
 	}
 
 	for (i = 0; i < 16; i++)
@@ -993,32 +731,6 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 				ri.Printf( PRINT_ALL, "SDL_GL_CreateContext() for %s context failed: %s\n", contextName, SDL_GetError() );
 				continue;
 			}
-
-#ifdef USE_GL4ES
-			// The usual proof that a context is live is GL_VERSION coming back
-			// non-NULL from GLimp_GetProcAddresses below. That test does not
-			// work here: gl4es answers glGetString for VERSION, VENDOR and
-			// RENDERER out of its own constants, without asking the driver
-			// anything, so a context that was created but never bound sails
-			// through it and is only noticed much later - when the VR layer
-			// asks EGL for the current context and finds none.
-			if ( !SDL_GL_GetCurrentContext() )
-			{
-				ri.Printf( PRINT_ALL, "%s context was created but is not current: %s\n",
-					contextName, SDL_GetError() );
-				SDL_GL_DeleteContext( SDL_glContext );
-				SDL_glContext = NULL;
-				SDL_DestroyWindow( SDL_window );
-				SDL_window = NULL;
-				continue;
-			}
-#endif
-
-#ifdef USE_GL4ES
-			// Before GLimp_GetProcAddresses, because that is what initialises
-			// gl4es and gl4es needs a context to look at.
-			GLimp_BindContextToPbuffer();
-#endif
 
 			if ( !GLimp_GetProcAddresses( fixedFunction ) )
 			{
@@ -1195,8 +907,8 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	glConfig.textureCompression = TC_NONE;
 
 	// GL_EXT_texture_compression_s3tc
-	if ( ( QGLES_VERSION_ATLEAST( 2, 0 ) || GLimp_ExtensionSupported( "GL_ARB_texture_compression" ) ) &&
-	     GLimp_ExtensionSupported( "GL_EXT_texture_compression_s3tc" ) )
+	if ( ( QGLES_VERSION_ATLEAST( 2, 0 ) || SDL_GL_ExtensionSupported( "GL_ARB_texture_compression" ) ) &&
+	     SDL_GL_ExtensionSupported( "GL_EXT_texture_compression_s3tc" ) )
 	{
 		if ( r_ext_compressed_textures->value )
 		{
@@ -1216,7 +928,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	// GL_S3_s3tc ... legacy extension before GL_EXT_texture_compression_s3tc.
 	if (glConfig.textureCompression == TC_NONE)
 	{
-		if ( GLimp_ExtensionSupported( "GL_S3_s3tc" ) )
+		if ( SDL_GL_ExtensionSupported( "GL_S3_s3tc" ) )
 		{
 			if ( r_ext_compressed_textures->value )
 			{
@@ -1239,7 +951,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	{
 		// GL_EXT_texture_env_add
 		glConfig.textureEnvAddAvailable = qfalse;
-		if ( GLimp_ExtensionSupported( "GL_EXT_texture_env_add" ) )
+		if ( SDL_GL_ExtensionSupported( "GL_EXT_texture_env_add" ) )
 		{
 			if ( r_ext_texture_env_add->integer )
 			{
@@ -1261,13 +973,13 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 		qglMultiTexCoord2fARB = NULL;
 		qglActiveTextureARB = NULL;
 		qglClientActiveTextureARB = NULL;
-		if ( GLimp_ExtensionSupported( "GL_ARB_multitexture" ) )
+		if ( SDL_GL_ExtensionSupported( "GL_ARB_multitexture" ) )
 		{
 			if ( r_ext_multitexture->value )
 			{
-				qglMultiTexCoord2fARB = GLimp_GetProcAddress( "glMultiTexCoord2fARB" );
-				qglActiveTextureARB = GLimp_GetProcAddress( "glActiveTextureARB" );
-				qglClientActiveTextureARB = GLimp_GetProcAddress( "glClientActiveTextureARB" );
+				qglMultiTexCoord2fARB = SDL_GL_GetProcAddress( "glMultiTexCoord2fARB" );
+				qglActiveTextureARB = SDL_GL_GetProcAddress( "glActiveTextureARB" );
+				qglClientActiveTextureARB = SDL_GL_GetProcAddress( "glClientActiveTextureARB" );
 
 				if ( qglActiveTextureARB )
 				{
@@ -1298,28 +1010,13 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 		}
 
 		// GL_EXT_compiled_vertex_array
-		//
-		// Declined on gl4es. This was first adopted on evidence that turned out
-		// to be worthless - it was measured against a gl4es that could not draw
-		// a triangle at all - so it is kept on its own merits, not on that.
-		//
-		// The merits are thin but real: the extension is a 1997 hint about
-		// re-transforming shared vertices between draws, gl4es's glLockArrays
-		// only records first and count and sets a flag, and it re-uploads the
-		// arrays per batch regardless. There is nothing here to win.
-		//
-		// This no longer decides which route R_DrawElements takes. It used to,
-		// by accident: a NULL qglLockArraysEXT sent every surface down the
-		// glBegin/glArrayElement path, which is not a path the reference has
-		// ever run. That renderer now asks for glDrawElements under gl4es
-		// outright, the way RTCWQuest does under HAVE_GLES.
-		if ( !usingGL4ES && GLimp_ExtensionSupported( "GL_EXT_compiled_vertex_array" ) )
+		if ( SDL_GL_ExtensionSupported( "GL_EXT_compiled_vertex_array" ) )
 		{
 			if ( r_ext_compiled_vertex_array->value )
 			{
 				ri.Printf( PRINT_ALL, "...using GL_EXT_compiled_vertex_array\n" );
-				qglLockArraysEXT = ( void ( APIENTRY * )( GLint, GLint ) ) GLimp_GetProcAddress( "glLockArraysEXT" );
-				qglUnlockArraysEXT = ( void ( APIENTRY * )( void ) ) GLimp_GetProcAddress( "glUnlockArraysEXT" );
+				qglLockArraysEXT = ( void ( APIENTRY * )( GLint, GLint ) ) SDL_GL_GetProcAddress( "glLockArraysEXT" );
+				qglUnlockArraysEXT = ( void ( APIENTRY * )( void ) ) SDL_GL_GetProcAddress( "glUnlockArraysEXT" );
 				if (!qglLockArraysEXT || !qglUnlockArraysEXT)
 				{
 					ri.Error (ERR_FATAL, "bad getprocaddress");
@@ -1337,7 +1034,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	}
 
 	textureFilterAnisotropic = qfalse;
-	if ( GLimp_ExtensionSupported( "GL_EXT_texture_filter_anisotropic" ) )
+	if ( SDL_GL_ExtensionSupported( "GL_EXT_texture_filter_anisotropic" ) )
 	{
 		if ( r_ext_texture_filter_anisotropic->integer ) {
 			qglGetIntegerv( GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, (GLint *)&maxAnisotropy );
@@ -1362,7 +1059,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	}
 
 	haveClampToEdge = qfalse;
-	if ( QGL_VERSION_ATLEAST( 1, 2 ) || QGLES_VERSION_ATLEAST( 1, 0 ) || GLimp_ExtensionSupported( "GL_SGIS_texture_edge_clamp" ) )
+	if ( QGL_VERSION_ATLEAST( 1, 2 ) || QGLES_VERSION_ATLEAST( 1, 0 ) || SDL_GL_ExtensionSupported( "GL_SGIS_texture_edge_clamp" ) )
 	{
 		ri.Printf( PRINT_ALL, "...using GL_SGIS_texture_edge_clamp\n" );
 		haveClampToEdge = qtrue;
@@ -1391,12 +1088,7 @@ void GLimp_Init( qboolean fixedFunction )
 	r_sdlDriver = ri.Cvar_Get( "r_sdlDriver", "", CVAR_ROM );
 	r_allowResize = ri.Cvar_Get( "r_allowResize", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_centerWindow = ri.Cvar_Get( "r_centerWindow", "0", CVAR_ARCHIVE | CVAR_LATCH );
-#ifdef __ANDROID__
-	// There is no desktop GL to fall back to, so don't leave it to detection
-	r_preferOpenGLES = ri.Cvar_Get( "r_preferOpenGLES", "1", CVAR_ARCHIVE | CVAR_LATCH );
-#else
 	r_preferOpenGLES = ri.Cvar_Get( "r_preferOpenGLES", "-1", CVAR_ARCHIVE | CVAR_LATCH );
-#endif
 
 	if( ri.Cvar_VariableIntegerValue( "com_abnormalExit" ) )
 	{
@@ -1495,18 +1187,10 @@ GLimp_EndFrame
 Responsible for doing a swapbuffers
 ===============
 */
-static qboolean glimp_presentsToWindow = qtrue;
-
-void GLimp_SetPresentsToWindow( qboolean presents )
-{
-	glimp_presentsToWindow = presents;
-}
-
 void GLimp_EndFrame( void )
 {
-	// don't flip if drawing to front buffer, or if the window is not what the
-	// viewer is actually looking at
-	if ( glimp_presentsToWindow && Q_stricmp( r_drawBuffer->string, "GL_FRONT" ) != 0 )
+	// don't flip if drawing to front buffer
+	if ( Q_stricmp( r_drawBuffer->string, "GL_FRONT" ) != 0 )
 	{
 		SDL_GL_SwapWindow( SDL_window );
 	}
