@@ -64,6 +64,17 @@ jobs:
           sub('code/gamespy/common/linux/gsThreadLinux.c',
               'pthread_cancel(id.thread)', 'pthread_detach(id.thread)')
 
+          prepend('code/client/libmumblelink.c', '''#ifdef __ANDROID__
+          #include <errno.h>
+          #include <sys/types.h>
+          static inline int shm_open(const char *name, int oflag, mode_t mode) {
+              (void)name; (void)oflag; (void)mode;
+              errno = ENOSYS;
+              return -1;
+          }
+          #endif
+          ''')
+
           m = 'code/sys/new/sys_main_new.c'
           sub(m, '"game" DLL_SUFFIX', '"libgame" DLL_SUFFIX')
           sub(m, '"cgame" DLL_SUFFIX', '"libcgame" DLL_SUFFIX')
