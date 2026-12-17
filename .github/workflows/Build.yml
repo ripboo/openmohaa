@@ -75,6 +75,20 @@ jobs:
           #endif
           ''')
 
+          # Guard fork() calls on Android so libbinder ProcessState is not used after fork
+          for p in pathlib.Path('code').rglob('*'):
+              if p.suffix in {'.c', '.cc', '.cpp', '.cxx', '.h', '.hpp'} and p.is_file():
+                  src = p.read_text(errors='surrogateescape')
+                  if 'fork(' in src:
+                      updated = re.sub(
+                          r'(^[ \t]*)([^\n;]*\bfork\s*\([^;]*\)\s*;)',
+                          r'\1#ifndef __ANDROID__\n\1\2\n\1#endif',
+                          src,
+                          flags=re.MULTILINE
+                      )
+                      if updated != src:
+                          p.write_text(updated, errors='surrogateescape')
+
           m = 'code/sys/new/sys_main_new.c'
           sub(m, '"game" DLL_SUFFIX', '"libgame" DLL_SUFFIX')
           sub(m, '"cgame" DLL_SUFFIX', '"libcgame" DLL_SUFFIX')
