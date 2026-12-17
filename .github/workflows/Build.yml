@@ -76,10 +76,24 @@ jobs:
           ''')
 
           # Guard fork() calls on Android so libbinder ProcessState is not used after fork
+          sys_unix = pathlib.Path('code/sys/sys_unix.c')
+          if sys_unix.exists():
+              u_src = sys_unix.read_text(errors='surrogateescape')
+              u_fixed = re.sub(
+                  r'([ \t]*)((?:pid_t\s+)?pid\s*=\s*fork\s*\([^;]*\)\s*;\s*\n\1if\s*\(\s*pid\s*<\s*0\s*\)[\s\S]*?\n\1\}\s*\n\1if\s*\(\s*pid\s*\)[\s\S]*?\n\1\})',
+                  r'\1#ifndef __ANDROID__\n\2\n\1#endif',
+                  u_src,
+                  count=1
+              )
+              if u_fixed != u_src:
+                  sys_unix.write_text(u_fixed, errors='surrogateescape')
+
           for p in pathlib.Path('code').rglob('*'):
+              if p == sys_unix:
+                  continue
               if p.suffix in {'.c', '.cc', '.cpp', '.cxx', '.h', '.hpp'} and p.is_file():
                   src = p.read_text(errors='surrogateescape')
-                  if 'fork(' in src:
+                  if 'fork(' in src and '#ifndef __ANDROID__' not in src:
                       updated = re.sub(
                           r'(^[ \t]*)([^\n;]*\bfork\s*\([^;]*\)\s*;)',
                           r'\1#ifndef __ANDROID__\n\1\2\n\1#endif',
